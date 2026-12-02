@@ -394,7 +394,14 @@ function registerWriteTools(server: McpServer, cfg: Config) {
       description:
         'EXPERIMENTAL. Inserts a supplier invoice and posts it with SAGA\'s own INTRARI_VALID procedure. Dry run by default; ' +
         'saving takes a full backup first and refuses if SAGA is open on the firm. Supplier, articles, warehouses and accounts must already exist.',
-      inputSchema: { ...invoiceShape, reverse_charge: z.boolean().optional().describe('Reverse charge (taxare inversa), e.g. EU services.') },
+      inputSchema: {
+        ...invoiceShape,
+        reverse_charge: z.boolean().optional().describe('Reverse charge (taxare inversa), e.g. EU services.'),
+        vat_on_collection: z
+          .boolean()
+          .optional()
+          .describe('The supplier applies VAT on collection (TVA la incasare, shown on the invoice): SAGA posts the VAT to 4428 until payment.'),
+      },
       annotations: WRITE,
     },
     wrap((f, a: W.InvoiceInput & { firm?: string }) => W.createPurchaseInvoice(cfg, f, a)),
@@ -420,7 +427,8 @@ function registerWriteTools(server: McpServer, cfg: Config) {
       title: '[EXPERIMENTAL] Record a cash/bank payment or receipt',
       description:
         'EXPERIMENTAL. Records a supplier payment or customer receipt against posted invoices of one partner (cash 531x or bank 512x, RON only), ' +
-        'the way the SAGA program does: one ledger entry, links to the invoices and lower unpaid amounts. Dry run by default; saving takes a backup first.',
+        'the way the SAGA program does: one ledger entry, links to the invoices and lower unpaid amounts; for purchase invoices with VAT on collection ' +
+        'also the 4426 = 4428 entry for the VAT share paid. Dry run by default; saving takes a backup first.',
       inputSchema: {
         firm,
         direction: z.enum(['supplier_payment', 'customer_receipt']),
@@ -435,6 +443,88 @@ function registerWriteTools(server: McpServer, cfg: Config) {
       annotations: WRITE,
     },
     wrap((f, a: W.PaymentInput & { firm?: string }) => W.recordPayment(cfg, f, a)),
+  );
+
+  const master = {
+    dry_run: writeCommon.dry_run,
+    allow_while_saga_open: writeCommon.allow_while_saga_open,
+  };
+
+  server.registerTool(
+    'saga_create_partner',
+    {
+      title: '[EXPERIMENTAL] Create a supplier or customer',
+      description:
+        'EXPERIMENTAL. Creates a supplier or customer with SAGA\'s own INSERTFC procedure: SAGA picks the next code and creates the analytic ' +
+        'account (e.g. 401.00123 / 4111.00123). Refuses when a partner with the same name or fiscal code exists. Dry run by default; saving takes a backup first.',
+      inputSchema: {
+        firm,
+        kind: z.enum(['supplier', 'customer']),
+        name: z.string(),
+        fiscal_code: z.string().optional().describe('CUI (with or without RO), foreign VAT number, or CNP for a natural person.'),
+        trade_register: z.string().optional().describe('Nr. Reg. Com., e.g. J40/123/2020'),
+        country: z.string().optional().describe('2-letter code, default RO'),
+        county: z.string().optional().describe('County code, e.g. B, CJ, IS'),
+        city: z.string().optional(),
+        address: z.string().optional(),
+        bank: z.string().optional(),
+        iban: z.string().optional(),
+        phone: z.string().optional(),
+        email: z.string().optional(),
+        note: z.string().optional(),
+        allow_duplicate: z.boolean().optional(),
+        ...master,
+      },
+      annotations: WRITE,
+    },
+    wrap((f, a: W.PartnerInput & { firm?: string }) => W.createPartner(cfg, f, a)),
+  );
+
+  server.registerTool(
+    'saga_create_account',
+    {
+      title: '[EXPERIMENTAL] Create an analytic account',
+      description:
+        'EXPERIMENTAL. Adds an analytic account under an existing synthetic account (e.g. 5121.2 for a new bank account, 628.01) with SAGA\'s own ' +
+        'INSSIN procedure; the account type is copied from the synthetic account. Synthetic accounts come from the official chart and are not created here.',
+      inputSchema: { firm, account: z.string().describe('e.g. 5121.2'), name: z.string(), ...master },
+      annotations: WRITE,
+    },
+    wrap((f, a: W.AccountInput & { firm?: string }) => W.createAccount(cfg, f, a)),
+  );
+
+  server.registerTool(
+    'saga_create_article',
+    {
+      title: '[EXPERIMENTAL] Create an article (product or service)',
+      description:
+        'EXPERIMENTAL. Adds an article (nomenclator) with name, unit, VAT rate and type (ART_TIP, default 01 Marfuri; e.g. 17 = services sold). ' +
+        'The code is generated the way SAGA does unless given. Refuses a duplicate name unless allowed.',
+      inputSchema: {
+        firm,
+        name: z.string(),
+        unit: z.string().describe('e.g. BUC, KG, ORE'),
+        vat_rate: z.number(),
+        type: z.string().optional().describe('ART_TIP code or name, default 01 (Marfuri)'),
+        code: z.string().optional(),
+        sale_price: z.number().optional().describe('Sale price without VAT, RON'),
+        allow_duplicate_name: z.boolean().optional(),
+        ...master,
+      },
+      annotations: WRITE,
+    },
+    wrap((f, a: W.ArticleInput & { firm?: string }) => W.createArticle(cfg, f, a)),
+  );
+
+  server.registerTool(
+    'saga_create_warehouse',
+    {
+      title: '[EXPERIMENTAL] Create a warehouse (gestiune)',
+      description: 'EXPERIMENTAL. Adds a warehouse with the next code; the valuation method is copied from the firm settings.',
+      inputSchema: { firm, name: z.string(), code: z.string().optional(), keeper: z.string().optional().describe('Gestionar'), ...master },
+      annotations: WRITE,
+    },
+    wrap((f, a: W.WarehouseInput & { firm?: string }) => W.createWarehouse(cfg, f, a)),
   );
 
   server.registerTool(

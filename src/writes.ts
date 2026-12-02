@@ -4,7 +4,8 @@
  *
  * Safety model:
  *  1. Inputs are validated against the firm's own data (partner, articles,
- *     warehouses, accounts must already exist; nothing is created implicitly).
+ *     warehouses, accounts must already exist; nothing is created implicitly:
+ *     master data is created only by its own explicit tools).
  *  2. Every call first runs as a DRY RUN inside a transaction that is rolled
  *     back. For invoices, SAGA's own posting procedure (INTRARI_VALID /
  *     IESIRI_VALID) runs in that transaction, so SAGA's own checks (closed
@@ -14,7 +15,12 @@
  *     allowed; take a full Firebird backup; then repeat the same work and commit.
  *  4. Ledger rows are never inserted directly for invoices; SAGA's procedure
  *     writes them. Payments follow the row pattern the SAGA program itself
- *     writes (one REGISTRU row + NOTE_FACTURI links + lower NEACHITAT).
+ *     writes (one REGISTRU row + NOTE_FACTURI links + lower NEACHITAT, plus
+ *     one 4426 = 4428 row per invoice with VAT on collection).
+ *  5. Partners and analytic accounts are created by SAGA's own procedures
+ *     (INSERTFC, INSSIN), codes come from SAGA's MAXCOD. Articles and
+ *     warehouses, for which SAGA has no procedure, get a plain row with the
+ *     fields the SAGA program fills, everything else left at its default.
  *
  * Side effect even in dry run: SAGA's shared id counter (generator GEN_DB)
  * advances, because Firebird generators are outside transaction control.
@@ -43,6 +49,7 @@ export interface InvoiceInput {
   date: string;
   due_date?: string;
   reverse_charge?: boolean;
+  vat_on_collection?: boolean;
   note?: string;
   lines: InvoiceLineInput[];
   dry_run?: boolean;
@@ -263,14 +270,18 @@ function procResult(r: Row | undefined): { message: string; code: number } {
 export async function createPurchaseInvoice(cfg: Config, firm: Firm, a: InvoiceInput) {
   return runGuarded(cfg, firm, a, async (tx) => {
     const p = await prepareInvoice(tx, 'purchase', a);
+    if (a.vat_on_collection && a.reverse_charge) p.problems.push('vat_on_collection and reverse_charge cannot both be set.');
+    if (a.vat_on_collection && new Set(p.lines.filter((l) => l.vatRate !== 0).map((l) => l.vatRate)).size > 1) {
+      p.problems.push('With vat_on_collection all lines must use the same VAT rate.');
+    }
     if (p.problems.length) return { ok: false, problems: p.problems };
     const id = await nextId(tx);
     const unpaid = a.reverse_charge ? p.totals.net : p.totals.total;
     await tx.exec(
       `INSERT INTO INTRARI (ID_INTRARE, NR_NIR, NR_INTRARE, COD, DENUMIRE, TVAI, DATA, SCADENT, NEACHITAT, BAZA_TVA, TVA, TOTAL,
                             VALIDAT, CONT_FUR, TIP, DATA_DOC, INF_SUPLM)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
-      [id, p.number, p.number, p.partner.cod, text(String(p.partner.denumire), 64), p.date, p.due, unpaid, p.totals.net, p.totals.vat,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
+      [id, p.number, p.number, p.partner.cod, text(String(p.partner.denumire), 64), a.vat_on_collection ? 1 : 0, p.date, p.due, unpaid, p.totals.net, p.totals.vat,
         p.totals.total, p.partner.analitic, a.reverse_charge ? 'T' : '', p.date, text(a.note, 250)],
     );
     for (const l of p.lines) {
@@ -288,7 +299,10 @@ export async function createPurchaseInvoice(cfg: Config, firm: Firm, a: InvoiceI
     return {
       ok: posted?.validat === 'V',
       document_id: id,
-      document: { kind: 'purchase', number: p.number, date: formatDate(p.date), supplier: p.partner.denumire, account: p.partner.analitic, ...p.totals, unpaid },
+      document: {
+        kind: 'purchase', number: p.number, date: formatDate(p.date), supplier: p.partner.denumire, account: p.partner.analitic, ...p.totals, unpaid,
+        vat_on_collection: Boolean(a.vat_on_collection),
+      },
       saga_message: res.message || null,
       posting: await postingPreview(tx, id),
     };
@@ -349,6 +363,7 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
 
     // No SAGA procedure exists for payments, so the closed-period rule is checked here.
     const soc = await tx.q.one(`SELECT FIRST 1 DATA_INCH, IS_TVAI FROM SOCIET`);
+    const conf = await tx.q.one(`SELECT FIRST 1 TRIM(TVADE) AS TVADE, TRIM(TVANEP) AS TVANEP FROM C_CONF`);
     if (soc?.data_inch && formatDate(date) <= String(soc.data_inch)) {
       problems.push(`The date ${formatDate(date)} is in a closed period (closed through ${soc.data_inch}).`);
     }
@@ -372,13 +387,34 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
       );
       if (!inv) { problems.push(`Invoice ${al.invoice_id} not found among ${supplier ? 'purchases' : 'sales'}.`); continue; }
       if (inv.validat !== 'V') problems.push(`Invoice ${inv.number} is not posted (validated) in SAGA.`);
-      if (num(inv.tvai) === 1 || num(soc?.is_tvai) === 1) problems.push(`Invoice ${inv.number}: VAT on collection (TVA la incasare) is not supported.`);
+      if (num(soc?.is_tvai) === 1) problems.push('The firm applies VAT on collection (TVA la incasare); payments for such firms are not supported. Enter them in SAGA.');
+      let vatPart = 0;
+      let vatRate = 0;
+      if (num(inv.tvai) === 1) {
+        // Purchase from a supplier that applies VAT on collection: SAGA moves the paid share of the VAT
+        // from 4428 (C_CONF.TVANEP) to 4426 (C_CONF.TVADE) with the payment.
+        if (!supplier) problems.push(`Invoice ${inv.number}: customer invoices with VAT on collection are not supported.`);
+        else if (!conf?.tvade || !conf?.tvanep) problems.push('C_CONF has no VAT accounts (TVADE / TVANEP) configured.');
+        else {
+          const v = await tx.q.one(
+            `SELECT i.TVA, i.TOTAL, (SELECT COALESCE(SUM(nf.TVAINC), 0) FROM NOTE_FACTURI nf WHERE nf.ID_FACTURA = i.ID_INTRARE) AS PAID_VAT,
+                    (SELECT COUNT(DISTINCT d.TVA_ART) FROM INTR_DET d WHERE d.ID_INTRARE = i.ID_INTRARE AND d.TVA_ART <> 0) AS RATES,
+                    (SELECT MAX(d.TVA_ART) FROM INTR_DET d WHERE d.ID_INTRARE = i.ID_INTRARE) AS RATE
+               FROM INTRARI i WHERE i.ID_INTRARE = ?`,
+            [inv.id],
+          );
+          if (num(v?.rates) > 1) problems.push(`Invoice ${inv.number}: VAT on collection with several VAT rates is not supported.`);
+          const closes = r2(al.amount) === r2(num(inv.neachitat));
+          vatPart = closes ? r2(num(v?.tva) - num(v?.paid_vat)) : num(v?.total) ? r2((al.amount * num(v?.tva)) / num(v?.total)) : 0;
+          vatRate = num(v?.rate);
+        }
+      }
       if (r2(al.amount) > r2(num(inv.neachitat))) problems.push(`Invoice ${inv.number}: amount ${al.amount} exceeds the unpaid ${num(inv.neachitat)}.`);
       if (partnerCode && partnerCode !== inv.cod) problems.push('All allocated invoices must belong to the same partner.');
       if (partnerAcc && partnerAcc !== inv.acc) problems.push('All allocated invoices must use the same partner account.');
       partnerCode = String(inv.cod);
       partnerAcc = String(inv.acc);
-      invoices.push({ ...inv, pay: r2(al.amount) });
+      invoices.push({ ...inv, pay: r2(al.amount), vat_part: vatPart, vat_rate: vatRate });
     }
     if (problems.length) return { ok: false, problems };
 
@@ -389,13 +425,26 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
     const noteId = await nextId(tx);
     const debit = supplier ? partnerAcc! : treasury;
     const credit = supplier ? treasury : partnerAcc!;
+    const tip = a.method === 'cash' ? 'A' : '';
+    const entries: Row[] = [{ debit_account: debit, credit_account: credit, amount: total, text: explanation }];
     await tx.exec(
-      `INSERT INTO REGISTRU (ID_NOTA, VALIDAT, CONT_D, CONT_C, SUMA, EXPLICATIE, DATA, NDP, FEL_D, TIP, COD)
-       VALUES (?, 'l', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [noteId, debit, credit, total, explanation, date, docNo, a.method === 'cash' ? 'Casa' : 'Banca', a.method === 'cash' ? 'A' : '', partnerCode],
+      `INSERT INTO REGISTRU (ID_NOTA, VALIDAT, CONT_D, CONT_C, ID_CONT_D, ID_CONT_C, SUMA, EXPLICATIE, DATA, NDP, FEL_D, TIP, COD)
+       VALUES (?, 'l', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [noteId, debit, credit, debit, credit, total, explanation, date, docNo, a.method === 'cash' ? 'Casa' : 'Banca', tip, partnerCode],
     );
     for (const inv of invoices) {
-      await tx.exec(`INSERT INTO NOTE_FACTURI (ID_NOTA, ID_FACTURA, DATA, SUMA) VALUES (?, ?, ?, ?)`, [noteId, inv.id, date, inv.pay]);
+      if (num(inv.vat_part) !== 0) {
+        const vatText = text(`TVA deductibila la plata ${name} nr.: ${inv.number}`, 70);
+        await tx.exec(
+          `INSERT INTO REGISTRU (ID_NOTA, VALIDAT, CONT_D, CONT_C, ID_CONT_D, ID_CONT_C, SUMA, EXPLICATIE, DATA, NDP, FEL_D, TIP, COD)
+           VALUES (?, 'l', ?, ?, ?, ?, ?, ?, ?, ?, 'TVA - plata', ?, '')`,
+          [noteId, conf!.tvade, conf!.tvanep, conf!.tvade, conf!.tvanep, inv.vat_part, vatText, date, text(String(inv.number), 16), tip],
+        );
+        entries.push({ debit_account: conf!.tvade, credit_account: conf!.tvanep, amount: inv.vat_part, text: vatText });
+      }
+      await tx.exec(`INSERT INTO NOTE_FACTURI (ID_NOTA, ID_FACTURA, DATA, SUMA, TVAINC, TVA_P) VALUES (?, ?, ?, ?, ?, ?)`, [
+        noteId, inv.id, date, inv.pay, num(inv.vat_part), num(inv.vat_part) ? num(inv.vat_rate) : 0,
+      ]);
       const upd = await tx.exec(
         `UPDATE ${head} SET NEACHITAT = NEACHITAT - ? WHERE ${idCol} = ? AND NEACHITAT >= ? RETURNING NEACHITAT`,
         [inv.pay, inv.id, inv.pay],
@@ -408,9 +457,229 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
       ok: true,
       note_id: noteId,
       entry: { date: formatDate(date), debit_account: debit, credit_account: credit, amount: total, document_number: docNo, text: explanation },
-      invoices: invoices.map((i) => ({ id: i.id, number: i.number, paid_now: i.pay, unpaid_before: num(i.neachitat), unpaid_after: num(i.unpaid_after) })),
+      ledger_rows: entries,
+      invoices: invoices.map((i) => ({
+        id: i.id, number: i.number, paid_now: i.pay, unpaid_before: num(i.neachitat), unpaid_after: num(i.unpaid_after),
+        ...(num(i.vat_part) ? { vat_on_collection_moved: i.vat_part } : {}),
+      })),
       caveat:
         'SAGA has no stored procedure for payments; this follows the rows the SAGA program writes. Check the register in SAGA (Casa/Banca) after saving.',
+    };
+  });
+}
+
+// ---------------------------------------------------------------- master data
+
+interface MasterCommon {
+  dry_run?: boolean;
+  allow_while_saga_open?: boolean;
+}
+
+export interface PartnerInput extends MasterCommon {
+  kind: 'supplier' | 'customer';
+  name: string;
+  fiscal_code?: string;
+  trade_register?: string;
+  country?: string;
+  county?: string;
+  city?: string;
+  address?: string;
+  bank?: string;
+  iban?: string;
+  phone?: string;
+  email?: string;
+  note?: string;
+  allow_duplicate?: boolean;
+}
+
+export interface AccountInput extends MasterCommon {
+  account: string;
+  name: string;
+}
+
+export interface ArticleInput extends MasterCommon {
+  name: string;
+  unit: string;
+  vat_rate: number;
+  type?: string;
+  code?: string;
+  sale_price?: number;
+  allow_duplicate_name?: boolean;
+}
+
+export interface WarehouseInput extends MasterCommon {
+  name: string;
+  code?: string;
+  keeper?: string;
+}
+
+/** SAGA's INSERTFC builds its INSERT by concatenating the values, so quotes must be doubled. */
+function sagaLiteral(s: string): string {
+  return s.replace(/'/g, "''");
+}
+
+function digits(s: string): string {
+  return s.replace(/\D/g, '');
+}
+
+async function nextCode(tx: WriteTx, table: string, len: number, indexFlag: string): Promise<string> {
+  const soc = await tx.q.one(`SELECT FIRST 1 INDICE, ${indexFlag} AS USE_INDEX FROM SOCIET`);
+  const series = soc?.indice && num(soc.use_index) === 1 ? String(soc.indice).trim() : '';
+  const r = await tx.q.one(`EXECUTE PROCEDURE MAXCOD(?, 'COD', 0, ?, ?, NULL, 1)`, [table, len, series]);
+  const code = String(r?.mmaxcod ?? '').trim();
+  if (!code) throw new UserError(`SAGA's MAXCOD returned no code for ${table}.`);
+  return code;
+}
+
+export async function createPartner(cfg: Config, firm: Firm, a: PartnerInput) {
+  return runGuarded(cfg, firm, a, async (tx) => {
+    const problems: string[] = [];
+    const table = a.kind === 'supplier' ? 'FURNIZORI' : 'CLIENTI';
+    const name = text(a.name, 64);
+    if (!name) problems.push('name is required.');
+    const country = (a.country ?? 'RO').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(country)) problems.push('country must be a 2-letter code such as RO, DE, FR.');
+    const county = (a.county ?? '').trim().toUpperCase();
+    if (county && !/^[A-Z]{1,2}$/.test(county)) problems.push('county must be the 1-2 letter county code (e.g. B, CJ, IS).');
+    const fiscal = text(a.fiscal_code, 20).toUpperCase();
+    if (country === 'RO' && fiscal && !/^(RO\s?)?\d{2,13}$/.test(fiscal)) problems.push('fiscal_code for a Romanian partner must be a CUI (optionally with RO) or a CNP.');
+    const email = text(a.email, 100);
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problems.push('email does not look valid.');
+    const conf = await tx.q.one(`SELECT FIRST 1 TRIM(FUR) AS FUR, TRIM(CLI) AS CLI FROM C_CONF`);
+    if (!conf?.fur || !conf?.cli) problems.push('The firm has no default supplier/customer accounts configured in SAGA (C_CONF).');
+
+    if (!a.allow_duplicate) {
+      const fd = digits(fiscal);
+      const same = await tx.q.all(
+        `SELECT COD, DENUMIRE, COD_FISCAL FROM ${table}
+          WHERE COALESCE(BLOCAT, 0) <> 1 AND (UPPER(TRIM(DENUMIRE)) = UPPER(?) ${fd ? `OR COD_FISCAL IN (?, ?, ?)` : ''})`,
+        fd ? [name, fd, `RO${fd}`, `RO ${fd}`] : [name],
+      );
+      if (same.length) {
+        return {
+          ok: false,
+          problems: [`A ${a.kind} with the same name or fiscal code already exists. Use it, or pass allow_duplicate=true.`],
+          existing: same,
+        };
+      }
+    }
+    if (problems.length) return { ok: false, problems };
+
+    const r = await tx.q.one(
+      `EXECUTE PROCEDURE INSERTFC(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)`,
+      [table, name, fiscal, county, text(a.city, 46), text(a.address, 100), country, text(a.bank, 48), text(a.iban, 36).replace(/\s/g, ''),
+        text(a.note, 200), text(a.trade_register, 16), text(a.phone, 20), email].map((v) => sagaLiteral(String(v))),
+    );
+    const code = String(r?.mcodtert ?? '').trim();
+    const created = code ? await tx.q.one(`SELECT COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA FROM ${table} WHERE COD = ?`, [code]) : undefined;
+    if (!created) return { ok: false, problems: ['SAGA (INSERTFC) did not create the partner.'] };
+    if (name.includes("'")) {
+      // INSERTFC passes the (quote-doubled) name straight to INSSIN as well; store the real name on the account.
+      await tx.exec(`UPDATE CONTURI SET DENUMIRE = ? WHERE CONT = ? AND DENUMIRE = ?`, [name, created.analitic, sagaLiteral(name)]);
+    }
+    const acc = await tx.q.one(`SELECT TRIM(CONT) AS CONT, DENUMIRE FROM CONTURI WHERE CONT = ?`, [created.analitic]);
+    const shared = await tx.q.one(`SELECT COUNT(*) AS N FROM ${table} WHERE ANALITIC = ?`, [created.analitic]);
+    if (!acc) return { ok: false, problems: [`SAGA did not create the analytic account ${created.analitic}.`] };
+    if (num(shared?.n) > 1) {
+      return { ok: false, problems: [`The new partner's account ${created.analitic} is already used by another partner; fix the partner codes in SAGA first.`] };
+    }
+    return { ok: true, saga_message: null, partner: { kind: a.kind, code, ...created }, analytic_account: acc };
+  });
+}
+
+export async function createAccount(cfg: Config, firm: Firm, a: AccountInput) {
+  return runGuarded(cfg, firm, a, async (tx) => {
+    const problems: string[] = [];
+    const account = (a.account ?? '').trim().toUpperCase();
+    const name = text(a.name, 64);
+    if (!/^\d{3,4}(\.[0-9A-Z]{1,10})+$/.test(account) || account.length > 20) {
+      problems.push('account must be an analytic account: an existing 3-4 digit synthetic account, a dot and a suffix (e.g. 5121.2, 628.01, 401.ABC).');
+    }
+    if (!name) problems.push('name is required.');
+    if (problems.length) return { ok: false, problems };
+    const synthetic = account.slice(0, account.indexOf('.'));
+    if (await tx.q.one(`SELECT CONT FROM CONTURI WHERE CONT = ?`, [account])) return { ok: false, problems: [`Account ${account} already exists.`] };
+    const syn = await tx.q.one(`SELECT TRIM(CONT) AS CONT, DENUMIRE, TIP, BLOCAT FROM CONTURI WHERE CONT = ?`, [synthetic]);
+    if (!syn) return { ok: false, problems: [`Synthetic account ${synthetic} is not in the chart of accounts.`] };
+    if (num(syn.blocat) === 1) return { ok: false, problems: [`Synthetic account ${synthetic} is blocked.`] };
+    await tx.q.one(`EXECUTE PROCEDURE INSSIN(?, ?)`, [account, name]);
+    const levels: string[] = [];
+    for (let i = account.indexOf('.'); i > 0; i = account.indexOf('.', i + 1)) levels.push(account.slice(0, i));
+    levels.push(account);
+    const rows = await tx.q.all(
+      `SELECT TRIM(CONT) AS CONT, DENUMIRE, TIP FROM CONTURI WHERE CONT IN (${levels.map(() => '?').join(', ')}) ORDER BY CONT`,
+      levels,
+    );
+    if (!rows.some((r) => r.cont === account)) return { ok: false, problems: ['SAGA (INSSIN) did not create the account.'] };
+    const direct = await tx.q.one(`SELECT COUNT(*) AS N FROM REGISTRU WHERE CONT_D = ? OR CONT_C = ?`, [synthetic, synthetic]);
+    return {
+      ok: true,
+      saga_message: null,
+      account: rows.find((r) => r.cont === account),
+      chart_rows: rows,
+      note: num(direct?.n)
+        ? `${num(direct?.n)} existing ledger rows use ${synthetic} directly; they stay there. New entries should use the analytic account.`
+        : undefined,
+    };
+  });
+}
+
+export async function createArticle(cfg: Config, firm: Firm, a: ArticleInput) {
+  return runGuarded(cfg, firm, a, async (tx) => {
+    const problems: string[] = [];
+    const name = text(a.name, 60);
+    const unit = text(a.unit, 5);
+    if (!name) problems.push('name is required.');
+    if (!unit) problems.push('unit is required (e.g. BUC, KG, ORE).');
+    if (!VAT_RATES.includes(a.vat_rate)) problems.push(`vat_rate must be one of ${VAT_RATES.join(', ')}.`);
+    if (a.sale_price !== undefined && !(a.sale_price >= 0)) problems.push('sale_price must be >= 0.');
+    const typeCode = (a.type ?? '01').trim();
+    const type =
+      typeCode.length <= 2
+        ? await tx.q.one(`SELECT COD, DENUMIRE FROM ART_TIP WHERE COD = ?`, [typeCode])
+        : await tx.q.one(`SELECT FIRST 1 COD, DENUMIRE FROM ART_TIP WHERE UPPER(TRIM(DENUMIRE)) = UPPER(?)`, [typeCode]);
+    if (!type) {
+      const types = await tx.q.all(`SELECT COD, DENUMIRE FROM ART_TIP ORDER BY COD`);
+      return { ok: false, problems: [`Article type "${typeCode}" does not exist.`], available_types: types };
+    }
+    let code = text(a.code, 16).toUpperCase();
+    if (code && (await tx.q.one(`SELECT COD FROM ARTICOLE WHERE COD = ?`, [code]))) problems.push(`Article code ${code} already exists.`);
+    if (!a.allow_duplicate_name && name) {
+      const same = await tx.q.all(`SELECT COD, DENUMIRE FROM ARTICOLE WHERE UPPER(TRIM(DENUMIRE)) = UPPER(?)`, [name]);
+      if (same.length) return { ok: false, problems: ['An article with the same name exists. Use it, or pass allow_duplicate_name=true.'], existing: same };
+    }
+    if (problems.length) return { ok: false, problems };
+    if (!code) code = await nextCode(tx, 'ARTICOLE', 8, 'INDICE_ART');
+    const price = r2(a.sale_price ?? 0);
+    await tx.exec(
+      `INSERT INTO ARTICOLE (COD, DENUMIRE, UM, TVA, TIP, DEN_TIP, PRET_VANZ, PRET_V_TVA) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [code, name, unit, a.vat_rate, type.cod, type.denumire, price, r2(price * (1 + a.vat_rate / 100))],
+    );
+    return {
+      ok: true,
+      saga_message: null,
+      article: await tx.q.one(`SELECT COD, DENUMIRE, UM, TVA, TIP, DEN_TIP, PRET_VANZ, PRET_V_TVA FROM ARTICOLE WHERE COD = ?`, [code]),
+      note: 'Only the basic fields are filled; set the rest (bar code, group, e-Factura code ...) in SAGA if needed.',
+    };
+  });
+}
+
+export async function createWarehouse(cfg: Config, firm: Firm, a: WarehouseInput) {
+  return runGuarded(cfg, firm, a, async (tx) => {
+    const name = text(a.name, 24);
+    if (!name) return { ok: false, problems: ['name is required.'] };
+    let code = text(a.code, 4).toUpperCase();
+    if (code && (await tx.q.one(`SELECT COD FROM GESTIUNI WHERE COD = ?`, [code]))) return { ok: false, problems: [`Warehouse code ${code} already exists.`] };
+    const same = await tx.q.all(`SELECT COD, DENUMIRE FROM GESTIUNI WHERE UPPER(TRIM(DENUMIRE)) = UPPER(?)`, [name]);
+    if (same.length) return { ok: false, problems: ['A warehouse with the same name exists.'], existing: same };
+    if (!code) code = await nextCode(tx, 'GESTIUNI', 4, 'INDICE_GEST');
+    const soc = await tx.q.one(`SELECT FIRST 1 TIP_EVAL FROM SOCIET`);
+    await tx.exec(`INSERT INTO GESTIUNI (COD, DENUMIRE, GESTIONAR, TIP_EVAL) VALUES (?, ?, ?, ?)`, [code, name, text(a.keeper, 48), num(soc?.tip_eval)]);
+    return {
+      ok: true,
+      saga_message: null,
+      warehouse: await tx.q.one(`SELECT COD, DENUMIRE, GESTIONAR, TIP_EVAL FROM GESTIUNI WHERE COD = ?`, [code]),
+      note: 'The valuation method is copied from the firm settings; check the warehouse in SAGA.',
     };
   });
 }

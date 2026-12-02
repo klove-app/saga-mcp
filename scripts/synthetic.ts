@@ -107,6 +107,8 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
     ['4423', 'TVA de plata', 'P', 0, 0],
     ['4426', 'TVA deductibila', 'A', 0, 0],
     ['4427', 'TVA colectata', 'P', 0, 0],
+    ['4428', 'TVA neexigibila', 'B', 0, 0],
+    ['4428.TP', 'TVA neexigibila la plata', 'B', 0, 0],
     ['5121', 'Conturi la banci in lei', 'A', 0, 0],
     ['5121.1', 'Banca Exemplu', 'A', 8000, 0],
     ['5311', 'Casa in lei', 'A', 2000, 0],
@@ -124,13 +126,20 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
     await x('INSERT INTO SAFT_CONTURI (CONT_N, CONT, ANALITIC) VALUES (?, ?, 0)', [c, c]);
   }
 
-  await x(`INSERT INTO FURNIZORI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('F001', 'Alfa Distributie SRL', 'RO00000001', '401.00001', 'RO', 1)`);
-  await x(`INSERT INTO FURNIZORI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('F002', 'Beta Servicii SRL', 'RO00000002', '401.00002', 'RO', 1)`);
-  await x(`INSERT INTO FURNIZORI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('F003', 'Gamma Consulting GmbH', 'DE000000003', '401.00003', 'DE', 1)`);
-  await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('C001', 'Delta Retail SRL', 'RO00000004', '4111.00001', 'RO', 1)`);
+  await x(`INSERT INTO FURNIZORI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('00001', 'Alfa Distributie SRL', 'RO00000001', '401.00001', 'RO', 1)`);
+  await x(`INSERT INTO FURNIZORI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('00002', 'Beta Servicii SRL', 'RO00000002', '401.00002', 'RO', 1)`);
+  await x(`INSERT INTO FURNIZORI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('00003', 'Gamma Consulting GmbH', 'DE000000003', '401.00003', 'DE', 1)`);
+  await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, IS_TVA) VALUES ('00001', 'Delta Retail SRL', 'RO00000004', '4111.00001', 'RO', 1)`);
   // Natural person: fake but checksum-valid personal code, to test masking.
-  await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, BI_SERIE, BI_NUMAR) VALUES ('C002', 'Ion Exemplu', '1900101000006', '4111.00002', 'RO', 'XX', '000000')`);
-  await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA) VALUES ('C003', 'Client fara cod', '', '4111.00003', 'RO')`);
+  await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, BI_SERIE, BI_NUMAR) VALUES ('00002', 'Ion Exemplu', '1900101000006', '4111.00002', 'RO', 'XX', '000000')`);
+  await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA) VALUES ('00003', 'Client fara cod', '', '4111.00003', 'RO')`);
+  await x(`INSERT INTO C_CONF (FUR, CLI, CASA, BANCA, TVANE, TVANEP, TVADE, TVACO) VALUES ('401', '4111', '5311', '5121.1', '4428', '4428.TP', '4426', '4427')`);
+  for (const [c, n, cont, che, ven, nest] of [
+    ['01', 'Marfuri', '371', '607', '707', 0],
+    ['17', 'Servicii vandute', '', '704', '704', 1],
+  ] as const) {
+    await x('INSERT INTO ART_TIP (COD, DENUMIRE, CONT, CONT_CHE, CONT_VEN, NESTOCAT) VALUES (?, ?, ?, ?, ?, ?)', [c, n, cont, che, ven, nest]);
+  }
   await x(`INSERT INTO GESTIUNI (COD, DENUMIRE) VALUES ('G1', 'Depozit central')`);
   await x(`INSERT INTO GESTIUNI (COD, DENUMIRE) VALUES ('G2', 'Magazin')`);
   await x(`INSERT INTO ARTICOLE (COD, DENUMIRE, UM, TVA, DEN_TIP, TIP) VALUES ('ART01', 'Produs exemplu A', 'buc', 21, 'Marfuri', '01')`);
@@ -206,8 +215,8 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
     );
   };
 
-  await purchase('P1', 'F001', '401.00001', 'A-101', '2026-01-10', '2026-02-09', [{ acc: '371', art: 'ART01', g: 'G1', q: 100, p: 10, vat: 21 }]);
-  await sale('S1', 'C001', '4111.00001', 'EX-0001', '2026-01-15', '2026-01-30', [{ acc: '707', art: 'ART01', g: 'G1', q: 40, p: 25, vat: 21 }]);
+  await purchase('P1', '00001', '401.00001', 'A-101', '2026-01-10', '2026-02-09', [{ acc: '371', art: 'ART01', g: 'G1', q: 100, p: 10, vat: 21 }]);
+  await sale('S1', '00001', '4111.00001', 'EX-0001', '2026-01-15', '2026-01-30', [{ acc: '707', art: 'ART01', g: 'G1', q: 40, p: 25, vat: 21 }]);
   await pay('sup', 'Banca', '5121.1', '2026-01-20', 'OP1', 'P1', 1210);
   await pay('cli', 'Banca', '5121.1', '2026-01-25', 'EXTRAS1', 'S1', 1210);
   await reg('2026-01-31', '627', '5121.1', 15, 'CHELT. BANCARE', 'Banca', '');
@@ -219,12 +228,12 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
   await reg('2026-01-31', '%', '121', 1000, 'Inchidere venituri', 'Inchidere', 'S');
   await reg('2026-01-31', '707', '', 1000, 'Inchidere venituri', 'Inchidere', 'I', ' ');
 
-  await purchase('P2', 'F002', '401.00002', 'B-55', '2026-02-05', '2026-02-20', [{ acc: '628', desc: 'Servicii transport', q: 1, p: 500, vat: 21 }]);
-  await purchase('P3', 'F001', '401.00001', 'A-130', '2026-02-12', '2026-03-14', [{ acc: '371', art: 'ART02', g: 'G1', q: 50, p: 20, vat: 21 }]);
-  await purchase('P4', 'F003', '401.00003', 'G-7', '2026-02-18', '2026-03-20', [{ acc: '628', desc: 'Consultanta', q: 1, p: 300, vat: 21 }], true);
-  await sale('S2', 'C002', '4111.00002', 'EX-0002', '2026-02-10', '2026-02-25', [{ acc: '704', desc: 'Servicii montaj', q: 1, p: 400, vat: 21 }]);
-  await sale('S3', 'C001', '4111.00001', 'EX-0003', '2026-02-20', '2026-03-07', [{ acc: '707', art: 'ART02', g: 'G1', q: 10, p: 40, vat: 21 }]);
-  await sale('S4', 'C003', '4111.00003', 'EX-0004', '2026-02-25', '2026-02-25', [{ acc: '704', desc: 'Reparatie', q: 1, p: 100, vat: 21 }]);
+  await purchase('P2', '00002', '401.00002', 'B-55', '2026-02-05', '2026-02-20', [{ acc: '628', desc: 'Servicii transport', q: 1, p: 500, vat: 21 }]);
+  await purchase('P3', '00001', '401.00001', 'A-130', '2026-02-12', '2026-03-14', [{ acc: '371', art: 'ART02', g: 'G1', q: 50, p: 20, vat: 21 }]);
+  await purchase('P4', '00003', '401.00003', 'G-7', '2026-02-18', '2026-03-20', [{ acc: '628', desc: 'Consultanta', q: 1, p: 300, vat: 21 }], true);
+  await sale('S2', '00002', '4111.00002', 'EX-0002', '2026-02-10', '2026-02-25', [{ acc: '704', desc: 'Servicii montaj', q: 1, p: 400, vat: 21 }]);
+  await sale('S3', '00001', '4111.00001', 'EX-0003', '2026-02-20', '2026-03-07', [{ acc: '707', art: 'ART02', g: 'G1', q: 10, p: 40, vat: 21 }]);
+  await sale('S4', '00003', '4111.00003', 'EX-0004', '2026-02-25', '2026-02-25', [{ acc: '704', desc: 'Reparatie', q: 1, p: 100, vat: 21 }]);
   await pay('sup', 'Casa', '5311', '2026-02-15', '1', 'P3', 500);
   await pay('cli', 'Casa', '5311', '2026-02-22', '2', 'S3', 200);
   await pay('cli', 'Casa', '5311', '2026-02-25', '3', 'S4', 121);

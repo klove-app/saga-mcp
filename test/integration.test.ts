@@ -150,7 +150,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     const b = await ro.call('saga_partner_balances', { kind: 'customers', as_of: '2026-02-28' });
     for (const p of b.partners) assert.equal(p.difference_vs_ledger, 0, p.code);
     const s = await ro.call('saga_partner_balances', { kind: 'suppliers', as_of: '2026-02-28' });
-    const gamma = s.partners.find((p: any) => p.code === 'F003');
+    const gamma = s.partners.find((p: any) => p.code === '00003');
     assert.equal(gamma.unpaid, 300); // reverse charge: VAT not owed to the supplier
     assert.equal(gamma.ledger_balance, 300);
   });
@@ -187,7 +187,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     const s = await ro.call('saga_saft_check', { date_from: '2026-01-01', date_to: '2026-02-28' });
     const unmapped = s.accounts_without_saft_mapping.map((x: any) => x.acc).sort();
     assert.deepEqual(unmapped, ['627', '628']);
-    assert.deepEqual(s.customers_without_fiscal_code.map((x: any) => x.code), ['C003']);
+    assert.deepEqual(s.customers_without_fiscal_code.map((x: any) => x.code), ['00003']);
   });
 
   test('introspection and guarded free query', async () => {
@@ -197,8 +197,8 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     const d = await ro.call('saga_describe_table', { table: 'intrari' });
     assert.deepEqual(d.primary_key, ['ID_INTRARE']);
     assert.ok(d.columns.some((c: any) => c.name === 'NEACHITAT' && c.type === 'NUMERIC(15,2)'));
-    const q = await ro.call('saga_query', { sql: 'SELECT COD, DENUMIRE FROM CLIENTI WHERE COD = ?', params: ['C001'] });
-    assert.deepEqual(q.rows, [{ cod: 'C001', denumire: 'Delta Retail SRL' }]);
+    const q = await ro.call('saga_query', { sql: 'SELECT COD, DENUMIRE FROM CLIENTI WHERE COD = ?', params: ['00001'] });
+    assert.deepEqual(q.rows, [{ cod: '00001', denumire: 'Delta Retail SRL' }]);
     const many = await ro.call('saga_query', { sql: 'SELECT * FROM REGISTRU', max_rows: 3 });
     assert.equal(many.rows.length, 3);
     assert.equal(many.truncated, true);
@@ -221,7 +221,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
   // ---------------------------------------------------------------- experimental writes
 
   const purchase = {
-    partner_code: 'F002',
+    partner_code: '00002',
     number: 'B-77',
     date: '2026-03-05',
     due_date: '2026-03-20',
@@ -260,7 +260,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     const db = await attachClosingOnError<Firebird.Database>({ host: t.host, port: t.port, database: t.database, user: t.user, password: t.password });
     try {
       await db.queryAsync('UPDATE SOCIET SET IS_TVAI = 1', []);
-      const r = await rw.call('saga_create_sales_invoice', { ...purchase, partner_code: 'C001', number: 'TVAI-1', lines: [{ account: '704', description: 'x', quantity: 1, unit_price: 10, vat_rate: 21 }] });
+      const r = await rw.call('saga_create_sales_invoice', { ...purchase, partner_code: '00001', number: 'TVAI-1', lines: [{ account: '704', description: 'x', quantity: 1, unit_price: 10, vat_rate: 21 }] });
       assert.equal(r.ok, false);
       assert.match(r.problems.join(' '), /VAT on collection/);
     } finally {
@@ -295,7 +295,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
 
   test('write: a SAGA warning (negative stock) blocks saving until accepted', async () => {
     const big = {
-      partner_code: 'C001', number: 'EX-0005', date: '2026-03-06',
+      partner_code: '00001', number: 'EX-0005', date: '2026-03-06',
       lines: [{ account: '707', article_code: 'ART01', warehouse: 'G1', quantity: 1000, unit_price: 25, vat_rate: 21 }],
     };
     const dry = await rw.call('saga_create_sales_invoice', big);
@@ -310,7 +310,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
 
   test('write: sales invoice saved', async () => {
     const r = await rw.call('saga_create_sales_invoice', {
-      partner_code: 'C001', number: 'EX-0005', date: '2026-03-06', due_date: '2026-03-21', dry_run: false,
+      partner_code: '00001', number: 'EX-0005', date: '2026-03-06', due_date: '2026-03-21', dry_run: false,
       lines: [{ account: '707', article_code: 'ART01', warehouse: 'G1', quantity: 5, unit_price: 25, vat_rate: 21 }],
     });
     assert.equal(r.mode, 'committed', JSON.stringify(r));
@@ -347,11 +347,84 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     assert.equal(r.mode, 'committed', JSON.stringify(r));
     assert.deepEqual([r.entry.debit_account, r.entry.credit_account, r.entry.amount], ['401.00002', '5121.1', 668]);
     assert.deepEqual(r.invoices.map((i: any) => i.unpaid_after), [0, 300]);
-    const open = await ro.call('saga_open_invoices', { kind: 'suppliers', partner_code: 'F002', as_of: '2026-03-31' });
+    const open = await ro.call('saga_open_invoices', { kind: 'suppliers', partner_code: '00002', as_of: '2026-03-31' });
     assert.deepEqual(open.invoices.map((i: any) => [i.number, i.unpaid]), [['B-77', 300]]);
-    const bal = await ro.call('saga_partner_balances', { kind: 'suppliers', partner_code: 'F002', as_of: '2026-03-31' });
+    const bal = await ro.call('saga_partner_balances', { kind: 'suppliers', partner_code: '00002', as_of: '2026-03-31' });
     assert.equal(bal.partners[0].difference_vs_ledger, 0);
     const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31' });
     assert.equal(tb.balanced, true);
+  });
+
+  test('write: purchase with VAT on collection, then partial and final payment move the VAT 4428 -> 4426', async () => {
+    const inv = await rw.call('saga_create_purchase_invoice', {
+      partner_code: '00001', number: 'TI-1', date: '2026-03-12', vat_on_collection: true, dry_run: false,
+      lines: [{ account: '628', description: 'Servicii', quantity: 1, unit_price: 1000, vat_rate: 21 }],
+    });
+    assert.equal(inv.mode, 'committed', JSON.stringify(inv));
+    assert.deepEqual(
+      inv.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount]),
+      [['628', '401.00001', 1000], ['4428.TP', '401.00001', 210]],
+    );
+    const pay = (amount: number, doc: string) =>
+      rw.call('saga_record_payment', {
+        direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-15', document_number: doc,
+        allocations: [{ invoice_id: inv.document_id, amount }], dry_run: false,
+      });
+    const p1 = await pay(600, 'OP10');
+    assert.equal(p1.mode, 'committed', JSON.stringify(p1));
+    assert.deepEqual(
+      p1.ledger_rows.map((x: any) => [x.debit_account, x.credit_account, x.amount]),
+      [['401.00001', '5121.1', 600], ['4426', '4428.TP', 104.13]],
+    );
+    const p2 = await pay(610, 'OP11');
+    assert.equal(p2.invoices[0].vat_on_collection_moved, 105.87); // the rest of the 210, no rounding drift
+    const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31', level: 'analytic' });
+    assert.equal(tb.balanced, true);
+    const t = tb.rows.find((x: any) => x.account === '4428.TP');
+    assert.equal((t.closing_debit ?? 0) - (t.closing_credit ?? 0), 0);
+    const reject = await rw.call('saga_create_purchase_invoice', {
+      partner_code: '00001', number: 'TI-2', date: '2026-03-12', vat_on_collection: true, reverse_charge: true,
+      lines: [{ account: '628', description: 'x', quantity: 1, unit_price: 1, vat_rate: 21 }],
+    });
+    assert.match(reject.problems.join(' '), /cannot both/);
+  });
+
+  test('write: create a supplier through SAGA\'s INSERTFC (next code, analytic account, duplicates refused)', async () => {
+    const dry = await rw.call('saga_create_partner', { kind: 'supplier', name: "O'Neill Trade SRL", fiscal_code: 'RO00000099', county: 'CJ' });
+    assert.equal(dry.mode, 'dry_run', JSON.stringify(dry));
+    assert.equal(dry.partner.code, '00004');
+    assert.equal(dry.partner.analitic, '401.00004');
+    const dup = await rw.call('saga_create_partner', { kind: 'supplier', name: 'beta servicii srl' });
+    assert.match(dup.problems.join(' '), /already exists/);
+    assert.equal(dup.existing[0].cod, '00002');
+    const dupFiscal = await rw.call('saga_create_partner', { kind: 'supplier', name: 'Alt nume', fiscal_code: '00000001' });
+    assert.match(dupFiscal.problems.join(' '), /already exists/);
+    const save = await rw.call('saga_create_partner', { kind: 'supplier', name: "O'Neill Trade SRL", fiscal_code: 'RO00000099', dry_run: false });
+    assert.equal(save.mode, 'committed', JSON.stringify(save));
+    const p = await ro.call('saga_partners', { kind: 'suppliers', code: '00004' });
+    assert.equal(p.partners[0].name, "O'Neill Trade SRL");
+    const acc = await ro.call('saga_list_accounts', { prefix: '401.00004' });
+    assert.equal(acc.accounts.length, 1);
+    assert.equal(acc.accounts[0].name, "O'Neill Trade SRL");
+  });
+
+  test('write: create an analytic account, an article and a warehouse', async () => {
+    assert.match((await rw.call('saga_create_account', { account: '5121', name: 'x' })).problems.join(' '), /analytic/);
+    assert.match((await rw.call('saga_create_account', { account: '5121.1', name: 'x' })).problems.join(' '), /already exists/);
+    assert.match((await rw.call('saga_create_account', { account: '999.1', name: 'x' })).problems.join(' '), /not in the chart/);
+    const acc = await rw.call('saga_create_account', { account: '5121.2', name: 'Banca Doi', dry_run: false });
+    assert.equal(acc.mode, 'committed', JSON.stringify(acc));
+    assert.equal(acc.account.tip, 'A');
+
+    const badType = await rw.call('saga_create_article', { name: 'Consultanta', unit: 'ORE', vat_rate: 21, type: '99' });
+    assert.ok(badType.available_types.length >= 2);
+    const art = await rw.call('saga_create_article', { name: 'Consultanta', unit: 'ORE', vat_rate: 21, type: 'Servicii vandute', sale_price: 100, dry_run: false });
+    assert.equal(art.mode, 'committed', JSON.stringify(art));
+    assert.deepEqual([art.article.cod, art.article.tip, art.article.den_tip, art.article.pret_v_tva], ['00000001', '17', 'Servicii vandute', 121]);
+    assert.match((await rw.call('saga_create_article', { name: 'consultanta', unit: 'ORE', vat_rate: 21 })).problems.join(' '), /same name/);
+
+    const wh = await rw.call('saga_create_warehouse', { name: 'Depozit nou', dry_run: false });
+    assert.equal(wh.mode, 'committed', JSON.stringify(wh));
+    assert.equal(wh.warehouse.cod, '0001');
   });
 });
