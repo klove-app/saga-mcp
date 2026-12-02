@@ -319,10 +319,17 @@ Se activează doar cu `SAGA_MCP_ENABLE_WRITES=1` (sau argumentul `--enable-write
 și introduceți prețurile în valută. SAGA ține aceste facturi în tabele proprii (intrări în `INTRD`, ieșiri în
 `EXPORT`); instrumentul le completează cum o face programul SAGA (valoarea în lei pe linie =
 cantitate × `ROUND(preț × curs, 4)` la intrări, `ROUND(valoare × curs, 2)` la ieșiri; TVA la intrări =
-`ROUND(valoare în valută × cota TVA × curs, 2)`) și le validează cu procedura proprie SAGA. Plata unei astfel de
-facturi se dă în valută și se înregistrează în lei **la cursul facturii**, exact ca în SAGA; diferența de curs față
-de cursul din ziua plății o înregistrează închiderea de lună din SAGA (*Diferențe de curs*), nu acest instrument.
-Toate facturile dintr-o plată trebuie să aibă aceeași valută și același curs.
+`ROUND(valoare în valută × cota TVA × curs, 2)`) și le validează cu procedura proprie SAGA. Cursul **se dă la apel**
+(SAGA nu are un tabel de cursuri zilnice, doar cursuri anuale în `CURSURI_T`); folosiți cursul BNR din data
+documentului.
+
+Plata unei astfel de facturi se dă în valută și stinge factura **la cursul facturii**, așa că furnizorul sau clientul
+se închide la zero și în valută, și în lei. Dați `payment_rate` (cursul din ziua plății) și diferența se înregistrează
+cum o face programul SAGA: o notă separată cu același număr de document, contul de trezorerie pe `6651` (pierdere)
+sau `7651` (câștig), conturile setate în `C_CONF` din SAGA. Exemplu: 81,50 EUR facturați la 5,10 și încasați la 5,20 →
+`5124 = 4111` 415,65 și `5124 = 7651` 8,15. Toate facturile dintr-o plată trebuie să aibă aceeași valută și același
+curs. **Nu intră aici:** reevaluarea soldurilor în valută la sfârșitul lunii (facturi neachitate, conturi bancare în
+valută, împrumuturi); o face închiderea de lună din SAGA.
 
 Cum se face o salvare:
 
@@ -354,7 +361,8 @@ Ce nu fac aceste instrumente:
   le creează SAGA la o plată prin casă sau bancă: o înregistrare, legăturile cu facturile, soldul neachitat
   micșorat și, la TVA la încasare, câte o înregistrare `4426 = 4428` pe factură);
 - importuri în valută cu **taxe vamale, comision, accize sau transport** incluse în cost (introduceți-le în SAGA),
-  diferențe de curs (le face închiderea de lună din SAGA) și TVA la încasare pe o factură în valută;
+  reevaluarea soldurilor în valută la sfârșitul lunii (o face închiderea din SAGA) și TVA la încasare pe o factură
+  în valută;
 - **firme care aplică ele însele TVA la încasare** (refuzate) și facturi de ieșire cu TVA la încasare;
 - serii de numerotare, transmitere e-Factura;
 - costul mărfurilor vândute la facturile de ieșire: ca în SAGA, `607 = 371` se înregistrează la închiderea de
@@ -382,7 +390,8 @@ Utile dacă scrieți propriile interogări `saga_query`. Observate în baze SAGA
   (ieșiri; `NEACHITAT` este în valută). Legăturile plăților sunt în `NOTE_FACTURI_VAL` (sume în valută); funcția
   SAGA `REACTNEACHITATVAL` recalculează neachitatul. Rândurile din jurnal au `COD_VALUTA`, `CURS` și `SUMA_VAL`.
   `CONTURI.COD_VALUTA` rămâne gol chiar și la 5124, așa că conturile de trezorerie în valută se recunosc după
-  număr (5124, 5314).
+  număr (5124, 5314). Plata se înregistrează la cursul facturii; diferența de curs este o notă separată de un rând
+  (`Dif. curs …`, același `NDP`) între contul de trezorerie și `C_CONF.CHELTDC` / `VENDC`.
 - **Stocuri:** `MISCARI` (+ intrări, − ieșiri). Ieșirile nu au preț (`PRET = 0`); costul se stabilește la
   sfârșitul lunii, de aceea serverul evaluează stocul la prețul mediu ponderat de intrare și îl marchează ca
   *estimare*.

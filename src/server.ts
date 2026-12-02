@@ -446,7 +446,7 @@ function registerWriteTools(server: McpServer, cfg: Config) {
         'EXPERIMENTAL. Records a supplier payment or customer receipt against posted invoices of one partner (cash 531x or bank 512x), ' +
         'the way the SAGA program does: one ledger entry, links to the invoices and lower unpaid amounts; for purchase invoices with VAT on collection ' +
         'also the 4426 = 4428 entry for the VAT share paid. Foreign-currency invoices: amounts are in the invoice currency, booked in lei at the ' +
-        'invoice rate (exchange differences come from SAGA\'s month-end closing); all invoices of one payment must share currency and rate. ' +
+        'invoice rate, and with payment_rate the exchange difference goes to 6651 / 7651; all invoices of one payment must share currency and rate. ' +
         'Dry run by default; saving takes a backup first.',
       inputSchema: {
         firm,
@@ -459,6 +459,13 @@ function registerWriteTools(server: McpServer, cfg: Config) {
         allocations: z
           .array(z.object({ invoice_id: z.number().int(), amount: z.number().describe('In lei, or in the invoice currency for a foreign-currency invoice.') }))
           .min(1),
+        payment_rate: z
+          .number()
+          .optional()
+          .describe(
+            'Foreign-currency invoices: the exchange rate on the payment day (e.g. BNR). The invoice is paid off at its own rate and ' +
+              'the difference is booked like SAGA does, treasury account against 6651 (loss) or 7651 (gain). Omit to book no difference.',
+          ),
         ...writeCommon,
       },
       annotations: WRITE,

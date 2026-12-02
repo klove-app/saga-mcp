@@ -117,8 +117,10 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
     ['607', 'Cheltuieli privind marfurile', 'A', 0, 0],
     ['627', 'Cheltuieli cu serviciile bancare', 'A', 0, 0],
     ['628', 'Alte cheltuieli cu serviciile executate de terti', 'A', 0, 0],
+    ['6651', 'Diferente nefavorabile de curs valutar', 'A', 0, 0],
     ['704', 'Venituri din servicii prestate', 'P', 0, 0],
     ['707', 'Venituri din vanzarea marfurilor', 'P', 0, 0],
+    ['7651', 'Diferente favorabile de curs valutar', 'P', 0, 0],
   ];
   accounts.push(['%', '', '', 0, 0]); // SAGA keeps the compound-entry placeholder in the chart
   for (const [c, n, tip, di, ci] of accounts) {
@@ -135,7 +137,7 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
   // Natural person: fake but checksum-valid personal code, to test masking.
   await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA, BI_SERIE, BI_NUMAR) VALUES ('00002', 'Ion Exemplu', '1900101000006', '4111.00002', 'RO', 'XX', '000000')`);
   await x(`INSERT INTO CLIENTI (COD, DENUMIRE, COD_FISCAL, ANALITIC, TARA) VALUES ('00003', 'Client fara cod', '', '4111.00003', 'RO')`);
-  await x(`INSERT INTO C_CONF (FUR, CLI, CASA, BANCA, TVANE, TVANEP, TVADE, TVACO) VALUES ('401', '4111', '5311', '5121.1', '4428', '4428.TP', '4426', '4427')`);
+  await x(`INSERT INTO C_CONF (FUR, CLI, CASA, BANCA, TVANE, TVANEP, TVADE, TVACO, CHELTDC, VENDC) VALUES ('401', '4111', '5311', '5121.1', '4428', '4428.TP', '4426', '4427', '6651', '7651')`);
   for (const [c, n, cont, che, ven, nest] of [
     ['01', 'Marfuri', '371', '607', '707', 0],
     ['17', 'Servicii vandute', '', '704', '704', 1],

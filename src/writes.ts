@@ -74,6 +74,8 @@ export interface PaymentInput {
   document_number: string;
   explanation?: string;
   allocations: { invoice_id: number; amount: number }[];
+  /** Foreign-currency invoices: the exchange rate of the payment day; the difference to the invoice rate goes to 665 / 765. */
+  payment_rate?: number;
   dry_run?: boolean;
   allow_while_saga_open?: boolean;
 }
@@ -539,7 +541,9 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
 
     // No SAGA procedure exists for payments, so the closed-period rule is checked here.
     const soc = await tx.q.one(`SELECT FIRST 1 DATA_INCH, IS_TVAI FROM SOCIET`);
-    const conf = await tx.q.one(`SELECT FIRST 1 TRIM(TVADE) AS TVADE, TRIM(TVANEP) AS TVANEP FROM C_CONF`);
+    const conf = await tx.q.one(
+      `SELECT FIRST 1 TRIM(TVADE) AS TVADE, TRIM(TVANEP) AS TVANEP, TRIM(CHELTDC) AS CHELTDC, TRIM(VENDC) AS VENDC FROM C_CONF`,
+    );
     if (soc?.data_inch && formatDate(date) <= String(soc.data_inch)) {
       problems.push(`The date ${formatDate(date)} is in a closed period (closed through ${soc.data_inch}).`);
     }
@@ -613,9 +617,15 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
       partnerAcc = String(inv.acc);
       invoices.push({ ...inv, pay: r2(al.amount), vat_part: vatPart, vat_rate: vatRate });
     }
+    const inCurrency = currency !== 'RON';
+    const payRate = a.payment_rate === undefined ? undefined : Number(a.payment_rate);
+    if (payRate !== undefined) {
+      if (!inCurrency) problems.push('payment_rate is only used for foreign-currency invoices.');
+      else if (!(payRate > 0) || r4(payRate) !== payRate) problems.push('payment_rate must be > 0 with at most 4 decimals.');
+      else if (!conf?.cheltdc || !conf?.vendc) problems.push('C_CONF has no exchange-difference accounts (CHELTDC / VENDC, normally 6651 / 7651).');
+    }
     if (problems.length) return { ok: false, problems };
 
-    const inCurrency = currency !== 'RON';
     // A foreign-currency payment is booked in lei at the invoice's own rate, as the SAGA program does;
     // exchange differences are left to SAGA's month-end closing (Diferente de curs).
     const totalVal = r2(invoices.reduce((s, i) => s + num(i.pay), 0));
@@ -671,9 +681,37 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
       if (!upd.length || upd[0].neachitat === null) throw new UserError(`Invoice ${inv.number} changed meanwhile; nothing was saved.`);
       inv.unpaid_after = upd[0].neachitat;
     }
+    // Exchange difference, the way the SAGA program records it: a separate note on the same document number,
+    // treasury account against 6651 / 7651 (C_CONF.CHELTDC / VENDC), in lei only. The partner account stays at the
+    // invoice rate, so the invoices close at zero both in the currency and in lei.
+    let difference: Row | null = null;
+    if (inCurrency && payRate !== undefined && payRate !== rate) {
+      const atPayRate = r2(totalVal * payRate);
+      const diff = r2(atPayRate - total); // lei moved through the treasury account beyond the book value
+      if (diff !== 0) {
+        // Supplier payment: more lei left the bank -> loss (665); customer receipt: more lei came in -> gain (765).
+        const loss = supplier ? diff > 0 : diff < 0;
+        const dDebit = loss ? String(conf!.cheltdc) : treasury;
+        const dCredit = loss ? treasury : String(conf!.vendc);
+        const dText = text(`Dif. curs ${name}`, 70);
+        const diffNote = await nextId(tx);
+        await tx.exec(
+          // Recent SAGA versions also mark this row as receipt / payment (IP I / P) with the document type (TIP_O 007 / 001).
+          `INSERT INTO REGISTRU (ID_NOTA, VALIDAT, CONT_D, CONT_C, ID_CONT_D, ID_CONT_C, SUMA, EXPLICATIE, DATA, NDP, FEL_D, TIP, COD, IP, TIP_O)
+           VALUES (?, 'l', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+          [diffNote, dDebit, dCredit, dDebit, dCredit, Math.abs(diff), dText, date, docNo, fel, tip, supplier ? 'P' : 'I', supplier ? '001' : '007'],
+        );
+        difference = {
+          note_id: diffNote, debit_account: dDebit, credit_account: dCredit, amount: Math.abs(diff), text: dText,
+          kind: loss ? 'loss (665)' : 'gain (765)', invoice_rate: rate, payment_rate: payRate, lei_at_payment_rate: atPayRate,
+        };
+        entries.push({ debit_account: dDebit, credit_account: dCredit, amount: Math.abs(diff), text: dText });
+      }
+    }
     return {
       ok: true,
       note_id: noteId,
+      ...(difference ? { exchange_difference: difference } : {}),
       entry: {
         date: formatDate(date), debit_account: debit, credit_account: credit, amount: total, document_number: docNo, text: explanation,
         ...(inCurrency ? { currency, exchange_rate: rate, amount_currency: totalVal } : {}),
@@ -686,7 +724,11 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
       })),
       caveat:
         'SAGA has no stored procedure for payments; this follows the rows the SAGA program writes. Check the register in SAGA (Casa/Banca) after saving.' +
-        (inCurrency ? ' The payment is booked at the invoice rate; exchange differences come from SAGA\'s month-end closing.' : ''),
+        (inCurrency
+          ? ' The invoice is paid off at its own rate; ' +
+            (payRate === undefined ? 'no payment_rate was given, so no exchange difference was booked. ' : '') +
+            'Revaluation of open balances at month end is left to SAGA\'s closing.'
+          : ''),
     };
   });
 }

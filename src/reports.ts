@@ -450,13 +450,21 @@ export async function partnerBalances(
   const t = partnerTable(a.kind);
   const open = await openInvoices(q, { kind: a.kind, as_of: a.as_of, partner_code: a.partner_code, limit: 100000 }, 100000, today);
   const asOfD = parseIsoDate(open.as_of);
-  const byPartner = new Map<string, { code: string; name: string; account: string; invoices: number; unpaid: number; overdue: number; oldest_due: string | null }>();
+  const byPartner = new Map<string, {
+    code: string; name: string; account: string; invoices: number; unpaid: number; overdue: number; oldest_due: string | null;
+    unpaid_by_currency?: Record<string, number>;
+  }>();
   for (const i of open.invoices) {
     const code = String(i.partner_code);
     let p = byPartner.get(code);
     if (!p) { p = { code, name: String(i.partner_name ?? ''), account: String(i.account ?? ''), invoices: 0, unpaid: 0, overdue: 0, oldest_due: null }; byPartner.set(code, p); }
     p.invoices++;
     p.unpaid += i.unpaid;
+    if (i.currency) {
+      const c = String(i.currency);
+      p.unpaid_by_currency ??= {};
+      p.unpaid_by_currency[c] = r2((p.unpaid_by_currency[c] ?? 0) + num(i.unpaid_currency));
+    }
     if (i.days_overdue > 0) p.overdue += i.unpaid;
     const due = (i.due_date as string | null) ?? (i.doc_date as string);
     if (!p.oldest_due || due < p.oldest_due) p.oldest_due = due;

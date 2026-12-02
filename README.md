@@ -307,10 +307,16 @@ Enabled only with `SAGA_MCP_ENABLE_WRITES=1` (or the `--enable-writes` argument)
 `4.9871`) and enter prices in the currency. SAGA keeps these invoices in their own tables (purchases in `INTRD`,
 sales in `EXPORT`); the tool fills them the way the SAGA program does (lei value per line =
 quantity × `ROUND(price × rate, 4)` for purchases, `ROUND(value × rate, 2)` for sales; purchase VAT =
-`ROUND(value in currency × VAT% × rate, 2)`) and posts them with SAGA's own procedure. A payment of such an
-invoice is entered in the currency and booked in lei **at the invoice's own rate**, exactly as SAGA does;
-the exchange difference to the payment-day rate is booked by SAGA's month-end closing (*Diferențe de curs*), not
-here. All invoices in one payment must share the currency and the rate.
+`ROUND(value in currency × VAT% × rate, 2)`) and posts them with SAGA's own procedure. The rate is **passed in**
+(SAGA keeps no daily rate table, only yearly rates in `CURSURI_T`); take the BNR rate of the document date.
+
+A payment of such an invoice is entered in the currency and pays the invoice off **at the invoice's own rate**,
+so the supplier or customer closes at zero in the currency and in lei. Give `payment_rate` (the rate of the payment
+day) and the difference is booked the way the SAGA program books it: a separate entry on the same document number,
+treasury account against `6651` (loss) or `7651` (gain), the accounts set in SAGA's `C_CONF`. Example: 81.50 EUR
+invoiced at 5.10 and received at 5.20 → `5124 = 4111` 415.65 and `5124 = 7651` 8.15. All invoices in one payment
+must share the currency and the rate. **Not in scope:** revaluing open balances at month end (unpaid invoices,
+currency bank accounts, loans); SAGA's month-end closing does that.
 
 How a save works:
 
@@ -339,7 +345,8 @@ What these tools will not do:
   SAGA itself creates for a cash/bank payment: one entry, the invoice links, the reduced unpaid amount, and
   for VAT on collection one `4426 = 4428` entry per invoice);
 - foreign-currency imports with **customs, commission, excise or transport** added to the cost (enter those in
-  SAGA), exchange differences (SAGA's month-end closing does them) and VAT on collection on a currency invoice;
+  SAGA), month-end revaluation of currency balances (SAGA's closing does it) and VAT on collection on a currency
+  invoice;
 - **firms that themselves apply VAT on collection** (TVA la încasare at the firm level; refused), and customer
   invoices with VAT on collection;
 - numbering series, e-Factura upload;
@@ -366,7 +373,8 @@ Useful if you write your own `saga_query` queries. Learned from SAGA C. 3.0 data
   `EXPORT`/`EXPORT_DET` (sales; `NEACHITAT` is in the currency). Payment links are in `NOTE_FACTURI_VAL`
   (amounts in the currency); SAGA's function `REACTNEACHITATVAL` recomputes the unpaid amount. Ledger rows carry
   `COD_VALUTA`, `CURS` and `SUMA_VAL`. `CONTURI.COD_VALUTA` stays empty even for 5124, so currency treasury
-  accounts are recognised by number (5124, 5314).
+  accounts are recognised by number (5124, 5314). A payment is booked at the invoice rate; the exchange difference
+  is a separate one-row note (`Dif. curs …`, same `NDP`) between the treasury account and `C_CONF.CHELTDC` / `VENDC`.
 - **Stock:** `MISCARI` (+ entries, − exits). Exits carry no price (`PRET = 0`); cost is set at month-end, so
   this server values stock at the weighted average entry price and labels it an *estimate*.
 - **Closing:** `SOCIET.DATA_INCH` is the last closed date.

@@ -518,14 +518,46 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     assert.equal(receipt.invoices[0].unpaid_after, 81.5);
     const paid = await ro.call('saga_document', { kind: 'sales', id: sale.document_id });
     assert.deepEqual(paid.payments.map((p: any) => [p.amount, p.source, p.doc_no]), [[100, 'Banca - valuta', 'EXT-E1']]);
+    const half = await ro.call('saga_partner_balances', { kind: 'customers', partner_code: '00001', as_of: '2026-03-31' });
+    assert.deepEqual(half.partners[0].unpaid_by_currency, { EUR: 81.5 });
+
+    // The rest arrives when the euro is at 5.2 instead of the invoice's 5.1: SAGA books the invoice off at 5.1 and the
+    // extra 81.5 * 0.1 = 8.15 lei as a separate gain entry 5124.1 = 7651.
+    const rest = await rw.call('saga_record_payment', {
+      direction: 'customer_receipt', method: 'bank', treasury_account: '5124.1', date: '2026-03-28', document_number: 'EXT-E2',
+      allocations: [{ invoice_id: sale.document_id, amount: 81.5 }], payment_rate: 5.2, dry_run: false,
+    });
+    assert.equal(rest.mode, 'committed', JSON.stringify(rest));
+    assert.deepEqual(
+      rest.ledger_rows.map((x: any) => [x.debit_account, x.credit_account, x.amount]),
+      [['5124.1', '4111.00001', 415.65], ['5124.1', '7651', 8.15]],
+    );
+    assert.equal(rest.exchange_difference.kind, 'gain (765)');
+    assert.equal(rest.invoices[0].unpaid_after, 0);
+    const closed = await ro.call('saga_partner_balances', { kind: 'customers', partner_code: '00001', as_of: '2026-03-31' });
+    assert.equal(closed.partners[0].unpaid_by_currency, undefined); // nothing open in EUR any more
+    const eurBank = await ro.call('saga_account_ledger', { account: '5124.1', date_from: '2026-03-01', date_to: '2026-03-31' });
+    assert.equal(eurBank.closing.debit, 510 + 415.65 + 8.15); // 181.5 EUR received: 100 at 5.1 and 81.5 at 5.2
 
     // Supplier payment of a EUR invoice from the lei bank account closes it.
     const pay = await rw.call('saga_record_payment', {
       direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-25', document_number: 'OP-E1',
-      allocations: [{ invoice_id: normal.document_id, amount: 242 }], dry_run: false,
+      allocations: [{ invoice_id: normal.document_id, amount: 242 }], payment_rate: 5.05, dry_run: false,
     });
     assert.equal(pay.mode, 'committed', JSON.stringify(pay));
     assert.deepEqual([pay.entry.amount, pay.invoices[0].unpaid_after], [1210, 0]);
+    // Paid when the euro cost 5.05 instead of 5: 242 * 0.05 = 12.10 lei loss, 6651 = 5121.1.
+    assert.deepEqual(
+      [pay.exchange_difference.debit_account, pay.exchange_difference.credit_account, pay.exchange_difference.amount],
+      ['6651', '5121.1', 12.1],
+    );
+    const sup = await ro.call('saga_partner_balances', { kind: 'suppliers', partner_code: '00001', as_of: '2026-03-31' });
+    assert.equal(sup.partners[0]?.unpaid_by_currency?.EUR, undefined);
+    const badRate = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-25', document_number: 'OP-X',
+      allocations: [{ invoice_id: newId, amount: 1 }], payment_rate: 5,
+    });
+    assert.match(badRate.problems.join(' '), /only used for foreign-currency/);
 
     // Mixing currencies or paying a lei invoice from the EUR account is refused.
     const lei = (await ro.call('saga_open_invoices', { kind: 'suppliers', partner_code: '00003', as_of: '2026-03-31' })).invoices.find((i: any) => !i.currency);
