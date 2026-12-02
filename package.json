@@ -1,0 +1,47 @@
+{
+  "name": "saga-mcp",
+  "version": "0.1.0",
+  "description": "Unofficial MCP server for SAGA C. (Romanian accounting software): read your own SAGA Firebird database from Claude and other MCP clients",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "saga-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:unit": "node --import tsx --test test/unit.test.ts",
+    "fixture:create": "tsx scripts/create-synthetic-db.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "saga",
+    "firebird",
+    "accounting",
+    "romania",
+    "contabilitate",
+    "claude"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "node-firebird": "^2.21.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

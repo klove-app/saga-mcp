@@ -1,0 +1,357 @@
+/**
+ * End-to-end tests: a real MCP client talks to the server in-process, and the
+ * server talks to a Firebird 3 server holding the SYNTHETIC database built by
+ * scripts/synthetic.ts (fictional firm, no real data).
+ *
+ * Needs a Firebird 3 server. Set:
+ *   SAGA_TEST_FB_PASSWORD  SYSDBA password of the test server
+ *   SAGA_TEST_DB           server-side path where the synthetic DB is (re)created
+ *   SAGA_TEST_FB_HOST / SAGA_TEST_FB_PORT (default 127.0.0.1:3050)
+ * Skipped when these are missing.
+ */
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import Firebird from 'node-firebird';
+import { loadConfig, type Config } from '../src/config.js';
+import { attachClosingOnError } from '../src/db.js';
+import { buildServer } from '../src/server.js';
+import { createSyntheticDb, targetFromEnv, type FbTarget } from '../scripts/synthetic.js';
+
+const enabled = Boolean(process.env.SAGA_TEST_FB_PASSWORD && process.env.SAGA_TEST_DB);
+
+async function connect(cfg: Config) {
+  const server = buildServer(cfg);
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(ct);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+    const text = r.content[0].text;
+    if (r.isError) return { error: text } as any;
+    return JSON.parse(text);
+  };
+  return { client, server, call };
+}
+
+function cfgFor(t: FbTarget, writes: boolean): Config {
+  return loadConfig(
+    {
+      SAGA_FB_HOST: t.host,
+      SAGA_FB_PORT: String(t.port),
+      SAGA_FB_USER: t.user,
+      SAGA_FB_PASSWORD: t.password,
+      SAGA_FIRMS: `TEST=${t.database}`,
+      SAGA_MCP_ENABLE_WRITES: writes ? '1' : '',
+    } as NodeJS.ProcessEnv,
+    [],
+  );
+}
+
+describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled && 'SAGA_TEST_FB_PASSWORD / SAGA_TEST_DB not set' }, () => {
+  let t: FbTarget;
+  let ro: Awaited<ReturnType<typeof connect>>;
+  let rw: Awaited<ReturnType<typeof connect>>;
+
+  before(async () => {
+    t = targetFromEnv();
+    await createSyntheticDb(t);
+    ro = await connect(cfgFor(t, false));
+    rw = await connect(cfgFor(t, true));
+  });
+  after(async () => {
+    await ro?.client.close();
+    await rw?.client.close();
+  });
+
+  test('tool list: read tools only unless writes are enabled', async () => {
+    const roTools = (await ro.client.listTools()).tools.map((x) => x.name);
+    const rwTools = (await rw.client.listTools()).tools.map((x) => x.name);
+    assert.ok(roTools.includes('saga_trial_balance'));
+    assert.ok(!roTools.some((n) => n.startsWith('saga_create') || n === 'saga_record_payment'));
+    assert.ok(rwTools.includes('saga_create_purchase_invoice'));
+    for (const tool of (await ro.client.listTools()).tools) assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+  });
+
+  test('firms and firm info', async () => {
+    const f = await ro.call('saga_list_firms');
+    assert.deepEqual(f.firms.map((x: any) => x.code), ['TEST']);
+    const info = await ro.call('saga_firm_info');
+    assert.equal(info.closed_through, '2026-01-31');
+    assert.equal(info.vat_payer, true);
+    assert.match(info.firebird_version, /^3\./);
+  });
+
+  test('trial balance January 2026 (synthetic level)', async () => {
+    const tb = await ro.call('saga_trial_balance', { date_from: '2026-01-01', date_to: '2026-01-31' });
+    const row = (a: string) => tb.rows.find((r: any) => r.account === a);
+    assert.equal(tb.balanced, true);
+    assert.equal(tb.totals.closing_debit, 10795);
+    assert.equal(tb.totals.closing_credit, 10795);
+    assert.equal(row('1012').opening_credit, 10000);
+    assert.equal(row('5121').opening_debit, 8000);
+    assert.equal(row('5121').closing_debit, 7985);
+    assert.equal(row('371').closing_debit, 600);
+    assert.deepEqual([row('401').period_debit, row('401').period_credit, row('401').closing_credit], [1210, 1210, 0]);
+    assert.equal(row('607').closing_debit, 0); // closed into 121 by one-sided rows
+    assert.equal(row('121').closing_credit, 585);
+    assert.equal(row('401').name, 'Furnizori');
+  });
+
+  test('trial balance February: previous turnover column and analytic level', async () => {
+    const tb = await ro.call('saga_trial_balance', { date_from: '2026-02-01', date_to: '2026-02-28', level: 'analytic', prefix: '401' });
+    const r = tb.rows.find((x: any) => x.account === '401.00001');
+    assert.equal(r.previous_debit, 1210);
+    assert.equal(r.previous_credit, 1210);
+    assert.equal(r.period_credit, 1210);
+    assert.equal(r.period_debit, 500);
+    assert.equal(r.closing_credit, 710);
+    assert.equal(tb.balanced, null);
+  });
+
+  test('account ledger and cash register', async () => {
+    const l = await ro.call('saga_account_ledger', { account: '5121', date_from: '2026-01-01', date_to: '2026-01-31' });
+    assert.equal(l.opening.debit, 8000);
+    assert.equal(l.closing.debit, 7985);
+    assert.equal(l.entries.length, 3);
+    assert.equal(l.entries.at(-1).balance, 7985);
+    const c = await ro.call('saga_cash_bank_register', { account: '5311', date_from: '2026-02-01', date_to: '2026-02-28' });
+    assert.equal(c.opening.debit, 2000);
+    assert.equal(c.closing.debit, 2000 - 500 + 200 + 121);
+    const bal = await ro.call('saga_cash_bank_balances', { as_of: '2026-02-28' });
+    assert.deepEqual(bal.accounts.map((a: any) => [a.account, a.balance]), [['5121.1', 7985], ['5311', 1821]]);
+    const bad = await ro.call('saga_cash_bank_register', { account: '401', date_from: '2026-02-01', date_to: '2026-02-28' });
+    assert.match(bad.error, /cash \(531x\) or bank \(512x\)/);
+  });
+
+  test('journal with filters and paging', async () => {
+    const j = await ro.call('saga_journal', { date_from: '2026-01-01', date_to: '2026-12-31', source: 'Casa' });
+    assert.equal(j.matching_entries, 3);
+    const p = await ro.call('saga_journal', { date_from: '2026-01-01', date_to: '2026-12-31', limit: 2, offset: 2 });
+    assert.equal(p.entries.length, 2);
+    const s = await ro.call('saga_journal_sources');
+    assert.ok(s.sources.some((x: any) => x.source === 'Inchidere'));
+  });
+
+  test('open invoices now and as of a past date', async () => {
+    const sup = await ro.call('saga_open_invoices', { kind: 'suppliers', as_of: '2026-02-28' });
+    assert.deepEqual(sup.invoices.map((i: any) => [i.number, i.unpaid]).sort(), [['A-130', 710], ['B-55', 605], ['G-7', 300]]);
+    assert.equal(sup.total_overdue, 605);
+    assert.equal(sup.invoices.find((i: any) => i.number === 'B-55').days_overdue, 8);
+    const past = await ro.call('saga_open_invoices', { kind: 'suppliers', as_of: '2026-01-19' });
+    assert.deepEqual(past.invoices.map((i: any) => [i.number, i.unpaid]), [['A-101', 1210]]);
+    const cli = await ro.call('saga_open_invoices', { kind: 'customers', as_of: '2026-02-28' });
+    assert.equal(cli.total_unpaid, 484 + 284);
+  });
+
+  test('partner balances reconcile with the ledger', async () => {
+    const b = await ro.call('saga_partner_balances', { kind: 'customers', as_of: '2026-02-28' });
+    for (const p of b.partners) assert.equal(p.difference_vs_ledger, 0, p.code);
+    const s = await ro.call('saga_partner_balances', { kind: 'suppliers', as_of: '2026-02-28' });
+    const gamma = s.partners.find((p: any) => p.code === 'F003');
+    assert.equal(gamma.unpaid, 300); // reverse charge: VAT not owed to the supplier
+    assert.equal(gamma.ledger_balance, 300);
+  });
+
+  test('partners: personal numeric codes are masked', async () => {
+    const p = await ro.call('saga_partners', { kind: 'customers', search: 'Ion' });
+    assert.equal(p.partners[0].fiscal_code, '1**********06');
+    assert.ok(!JSON.stringify(p).includes('1900101000006'));
+  });
+
+  test('documents and one document with lines, ledger and payments', async () => {
+    const docs = await ro.call('saga_documents', { kind: 'purchases', date_from: '2026-02-01', date_to: '2026-02-28' });
+    assert.equal(docs.summary.documents, 3);
+    const a130 = docs.documents.find((d: any) => d.number === 'A-130');
+    const one = await ro.call('saga_document', { kind: 'purchases', id: a130.id });
+    assert.equal(one.lines[0].article_code, 'ART02');
+    assert.equal(one.ledger_entries.length, 2);
+    assert.deepEqual(one.payments.map((p: any) => p.amount), [500]);
+  });
+
+  test('stock, movements, VAT summary', async () => {
+    const st = await ro.call('saga_stock', { as_of: '2026-02-28' });
+    assert.deepEqual(st.items.map((i: any) => [i.article_code, i.quantity]), [['ART01', 60], ['ART02', 40]]);
+    assert.equal(st.total_value_estimate, 1400);
+    const mv = await ro.call('saga_stock_movements', { article: 'ART01', date_from: '2026-01-01', date_to: '2026-12-31' });
+    assert.equal(mv.movements.at(-1).running_quantity, 60);
+    const vat = await ro.call('saga_vat_summary', { date_from: '2026-02-01', date_to: '2026-02-28' });
+    const acc = (a: string) => vat.ledger_vat_accounts.find((x: any) => x.account === a);
+    assert.equal(acc('4426').debit, 105 + 210 + 63);
+    assert.equal(acc('4427').credit, 84 + 84 + 21 + 63);
+  });
+
+  test('SAF-T readiness finds the planted gaps', async () => {
+    const s = await ro.call('saga_saft_check', { date_from: '2026-01-01', date_to: '2026-02-28' });
+    const unmapped = s.accounts_without_saft_mapping.map((x: any) => x.acc).sort();
+    assert.deepEqual(unmapped, ['627', '628']);
+    assert.deepEqual(s.customers_without_fiscal_code.map((x: any) => x.code), ['C003']);
+  });
+
+  test('introspection and guarded free query', async () => {
+    const tables = await ro.call('saga_list_tables', { with_counts: true });
+    const sal = tables.tables.find((x: any) => x.name === 'SALARIATI');
+    assert.equal(sal.payroll_restricted, true);
+    const d = await ro.call('saga_describe_table', { table: 'intrari' });
+    assert.deepEqual(d.primary_key, ['ID_INTRARE']);
+    assert.ok(d.columns.some((c: any) => c.name === 'NEACHITAT' && c.type === 'NUMERIC(15,2)'));
+    const q = await ro.call('saga_query', { sql: 'SELECT COD, DENUMIRE FROM CLIENTI WHERE COD = ?', params: ['C001'] });
+    assert.deepEqual(q.rows, [{ cod: 'C001', denumire: 'Delta Retail SRL' }]);
+    const many = await ro.call('saga_query', { sql: 'SELECT * FROM REGISTRU', max_rows: 3 });
+    assert.equal(many.rows.length, 3);
+    assert.equal(many.truncated, true);
+    assert.match((await ro.call('saga_query', { sql: 'SELECT * FROM SALARIATI' })).error, /Payroll/);
+    assert.match((await ro.call('saga_query', { sql: "UPDATE IESIRI SET NEACHITAT = 0" })).error, /SELECT/);
+    assert.match((await ro.call('saga_query', { sql: 'SELECT GEN_ID(GEN_DB, 1) FROM RDB$DATABASE' })).error, /GEN_ID/);
+    // a selectable procedure cannot write either: the transaction itself is read-only
+    const pc = await ro.call('saga_query', { sql: 'SELECT * FROM INTRARI_VALID(1)' });
+    assert.ok(pc.error, 'executable procedure via select must fail');
+  });
+
+  test('connection errors are readable and do not leak the password', async () => {
+    const bad = await connect({ ...cfgFor(t, false), password: 'definitely-wrong-pw' });
+    const r = await bad.call('saga_firm_info');
+    assert.match(r.error, /password/i);
+    assert.ok(!r.error.includes('definitely-wrong-pw'));
+    await bad.client.close();
+  });
+
+  // ---------------------------------------------------------------- experimental writes
+
+  const purchase = {
+    partner_code: 'F002',
+    number: 'B-77',
+    date: '2026-03-05',
+    due_date: '2026-03-20',
+    lines: [{ account: '628', description: 'Servicii transport martie', quantity: 2, unit_price: 150, vat_rate: 21 }],
+  };
+
+  test('write: dry run previews SAGA posting and saves nothing', async () => {
+    const r = await rw.call('saga_create_purchase_invoice', purchase);
+    assert.equal(r.mode, 'dry_run');
+    assert.equal(r.ok, true);
+    assert.equal(r.committed, false);
+    assert.deepEqual(
+      r.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount]),
+      [['628', '401.00002', 300], ['4426', '401.00002', 63]],
+    );
+    const docs = await ro.call('saga_documents', { kind: 'purchases', date_from: '2026-03-01', date_to: '2026-03-31' });
+    assert.equal(docs.summary.documents, 0);
+  });
+
+  test('write: SAGA procedure refuses a closed period', async () => {
+    const r = await rw.call('saga_create_purchase_invoice', { ...purchase, date: '2026-01-20', due_date: '2026-01-30', dry_run: false });
+    assert.equal(r.ok, false);
+    assert.equal(r.committed, false);
+    assert.match(r.saga_message, /closed accounting period/);
+  });
+
+  test('write: input checks (unknown partner, bad VAT rate, duplicate number)', async () => {
+    assert.match((await rw.call('saga_create_purchase_invoice', { ...purchase, partner_code: 'NOPE' })).error, /does not exist/);
+    const bad = await rw.call('saga_create_purchase_invoice', { ...purchase, lines: [{ ...purchase.lines[0], vat_rate: 20 }] });
+    assert.match(bad.problems.join(' '), /vat_rate/);
+    const dup = await rw.call('saga_create_purchase_invoice', { ...purchase, number: 'B-55' });
+    assert.match(dup.problems.join(' '), /already exists/);
+  });
+
+  test('write: firms with VAT on collection are refused', async () => {
+    const db = await attachClosingOnError<Firebird.Database>({ host: t.host, port: t.port, database: t.database, user: t.user, password: t.password });
+    try {
+      await db.queryAsync('UPDATE SOCIET SET IS_TVAI = 1', []);
+      const r = await rw.call('saga_create_sales_invoice', { ...purchase, partner_code: 'C001', number: 'TVAI-1', lines: [{ account: '704', description: 'x', quantity: 1, unit_price: 10, vat_rate: 21 }] });
+      assert.equal(r.ok, false);
+      assert.match(r.problems.join(' '), /VAT on collection/);
+    } finally {
+      await db.queryAsync('UPDATE SOCIET SET IS_TVAI = 0', []);
+      await db.detachAsync();
+    }
+  });
+
+  test('write: refuses to save while another program is connected', async () => {
+    const other = await attachClosingOnError<Firebird.Database>({ host: t.host, port: t.port, database: t.database, user: t.user, password: t.password });
+    try {
+      const r = await rw.call('saga_create_purchase_invoice', { ...purchase, dry_run: false });
+      assert.equal(r.mode, 'refused');
+      assert.ok(r.other_connections.length >= 1);
+    } finally {
+      await other.detachAsync();
+    }
+  });
+
+  let newId = 0;
+  test('write: saving takes a backup, posts through SAGA and keeps the books balanced', async () => {
+    const r = await rw.call('saga_create_purchase_invoice', { ...purchase, dry_run: false });
+    assert.equal(r.mode, 'committed', JSON.stringify(r));
+    assert.match(r.backup_file, /saga-mcp-\d{8}-\d{6}\.fbk$/);
+    newId = r.document_id;
+    const one = await ro.call('saga_document', { kind: 'purchases', id: newId });
+    assert.equal(one.header.validat, 'V');
+    assert.equal(one.header.neachitat, 363);
+    const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31' });
+    assert.equal(tb.balanced, true);
+  });
+
+  test('write: a SAGA warning (negative stock) blocks saving until accepted', async () => {
+    const big = {
+      partner_code: 'C001', number: 'EX-0005', date: '2026-03-06',
+      lines: [{ account: '707', article_code: 'ART01', warehouse: 'G1', quantity: 1000, unit_price: 25, vat_rate: 21 }],
+    };
+    const dry = await rw.call('saga_create_sales_invoice', big);
+    assert.equal(dry.mode, 'dry_run');
+    assert.match(dry.saga_warning, /negative/);
+    const save = await rw.call('saga_create_sales_invoice', { ...big, dry_run: false });
+    assert.equal(save.mode, 'needs_confirmation');
+    assert.equal(save.committed, false);
+    const docs = await ro.call('saga_documents', { kind: 'sales', date_from: '2026-03-01', date_to: '2026-03-31' });
+    assert.equal(docs.summary.documents, 0);
+  });
+
+  test('write: sales invoice saved', async () => {
+    const r = await rw.call('saga_create_sales_invoice', {
+      partner_code: 'C001', number: 'EX-0005', date: '2026-03-06', due_date: '2026-03-21', dry_run: false,
+      lines: [{ account: '707', article_code: 'ART01', warehouse: 'G1', quantity: 5, unit_price: 25, vat_rate: 21 }],
+    });
+    assert.equal(r.mode, 'committed', JSON.stringify(r));
+    assert.equal(r.document.total, 151.25);
+    const st = await ro.call('saga_stock', { article: 'ART01' });
+    assert.equal(st.items[0].quantity, 55);
+  });
+
+  test('write: payments are validated', async () => {
+    const over = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-10', document_number: 'OP9',
+      allocations: [{ invoice_id: newId, amount: 9999 }],
+    });
+    assert.match(over.problems.join(' '), /exceeds the unpaid/);
+    const closed = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-01-10', document_number: 'OP9',
+      allocations: [{ invoice_id: newId, amount: 10 }],
+    });
+    assert.match(closed.problems.join(' '), /closed period/);
+    const wrongAcc = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'cash', treasury_account: '5121.1', date: '2026-03-10', document_number: '9',
+      allocations: [{ invoice_id: newId, amount: 10 }],
+    });
+    assert.match(wrongAcc.problems.join(' '), /531x/);
+  });
+
+  test('write: supplier payment saved and invoice closed', async () => {
+    const docs = await ro.call('saga_documents', { kind: 'purchases', date_from: '2026-02-01', date_to: '2026-02-28', number: 'B-55' });
+    const b55 = docs.documents[0].id;
+    const r = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-10', document_number: 'OP9',
+      allocations: [{ invoice_id: b55, amount: 605 }, { invoice_id: newId, amount: 63 }], dry_run: false,
+    });
+    assert.equal(r.mode, 'committed', JSON.stringify(r));
+    assert.deepEqual([r.entry.debit_account, r.entry.credit_account, r.entry.amount], ['401.00002', '5121.1', 668]);
+    assert.deepEqual(r.invoices.map((i: any) => i.unpaid_after), [0, 300]);
+    const open = await ro.call('saga_open_invoices', { kind: 'suppliers', partner_code: 'F002', as_of: '2026-03-31' });
+    assert.deepEqual(open.invoices.map((i: any) => [i.number, i.unpaid]), [['B-77', 300]]);
+    const bal = await ro.call('saga_partner_balances', { kind: 'suppliers', partner_code: 'F002', as_of: '2026-03-31' });
+    assert.equal(bal.partners[0].difference_vs_ledger, 0);
+    const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31' });
+    assert.equal(tb.balanced, true);
+  });
+});

@@ -1,0 +1,16 @@
+saga-mcp
+Copyright 2026 the saga-mcp authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Unofficial software. saga-mcp is not made, endorsed or supported by SAGA
+Software S.R.L. "SAGA" and "SAGA C." are names of SAGA Software S.R.L. and are
+used here only to identify the program whose databases this software reads.
+This distribution contains no SAGA code, binaries or databases.
+
+Provided "AS IS", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND. Not accounting,
+tax or legal advice. The experimental write tools change accounting databases;
+use them only with backups and check every result in SAGA.
+
+Third-party components installed by npm keep their own licences, notably
+node-firebird (MPL-2.0), @modelcontextprotocol/sdk (MIT) and zod (MIT).

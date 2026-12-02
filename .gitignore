@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+*.fdb
+*.FDB
+*.fbk
+*.log
+_*.ts
