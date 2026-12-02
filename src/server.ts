@@ -9,7 +9,7 @@ import { checkIdentifier, checkReadOnlySql, PAYROLL_TABLES } from './guard.js';
 import * as R from './reports.js';
 import * as W from './writes.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 const firm = z.string().optional().describe('Firm code (folder name such as "0001"). Optional when only one firm is configured.');
 const dateFrom = z.string().describe('Start date, YYYY-MM-DD (inclusive).');

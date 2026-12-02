@@ -1,0 +1,69 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.klove-app/saga-mcp",
+  "title": "SAGA C. (Romanian accounting)",
+  "description": "SAGA C. accounting (Romania): balances, invoices, VAT, stock. Read-only by default; optional writes.",
+  "repository": {
+    "url": "https://github.com/klove-app/saga-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/klove-app/saga-mcp#readme",
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "saga-c-mcp",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SAGA_FB_PASSWORD",
+          "description": "Firebird password of the user below, set when SAGA was installed",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "SAGA_ROOT",
+          "description": "SAGA install folder with one sub-folder per firm, e.g. C:\\SAGA C.3.0",
+          "isRequired": true,
+          "format": "string"
+        },
+        {
+          "name": "SAGA_FB_USER",
+          "description": "Firebird user (SYSDBA or a read-only user)",
+          "default": "SYSDBA",
+          "format": "string"
+        },
+        {
+          "name": "SAGA_FB_HOST",
+          "description": "Computer running SAGA's Firebird server",
+          "default": "127.0.0.1",
+          "format": "string"
+        },
+        {
+          "name": "SAGA_FB_PORT",
+          "description": "Firebird port",
+          "default": "3050",
+          "format": "number"
+        },
+        {
+          "name": "SAGA_MCP_ENABLE_WRITES",
+          "description": "1 enables the experimental write tools (preview first, backup before saving)",
+          "default": "0",
+          "format": "string"
+        }
+      ]
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/klove-app/saga-mcp/releases/download/v0.1.1/saga-mcp-0.1.1.mcpb",
+      "fileSha256": "0624eddae31f1e737885807a76294eaef9062851a40e380c5943b519af9c01b4",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
