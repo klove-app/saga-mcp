@@ -18,6 +18,18 @@ activează doar explicit, cu simulare (dry run) implicită și backup înainte d
 
 ---
 
+<a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo-poster.png" width="240" align="right" alt="Video demo: o conversație cu un asistent AI care folosește saga-mcp"></a>
+
+**Video demo** (73 s, [MP4](docs/media/saga-mcp-demo.mp4), în română cu subtitrare în engleză): trei situații reale
+într-o conversație cu un asistent care folosește saga-mcp — *în ce stare e decontul de TVA pe februarie*, *creează o
+factură de achiziție cu TVA la încasare* (previzualizare, confirmare, salvare, verificare) și *o factură în EUR încasată
+la alt curs*. Toate cifrele sunt rezultate reale ale instrumentelor pe baza de test sintetică
+([transcriere](docs/media/demo-transcript.json)). Se refac cu
+`SAGA_TEST_FB_PASSWORD=… SAGA_DEMO_DB=/cale/demo.fdb npx tsx scripts/demo/record.ts`, apoi
+`python3 scripts/demo/render.py` (Pillow și ffmpeg).
+
+<br clear="right">
+
 ## Cuprins
 
 - [Ce poate face](#ce-poate-face)

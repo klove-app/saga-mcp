@@ -1,0 +1,160 @@
+{
+  "recorded_on": "synthetic database (scripts/synthetic.ts)",
+  "stories": [
+    {
+      "title_ro": "Starea decontului de TVA",
+      "title_en": "State of the VAT return",
+      "messages": [
+        {
+          "role": "user",
+          "ro": "În ce stare e decontul de TVA pe februarie?",
+          "en": "What's the state of the VAT return for February?"
+        },
+        {
+          "role": "tool",
+          "name": "saga_firm_info",
+          "args": "",
+          "result": "închis până la 31.01.2026"
+        },
+        {
+          "role": "tool",
+          "name": "saga_vat_summary",
+          "args": "2026-02",
+          "result": "4426: 378,00 · 4427: 252,00"
+        },
+        {
+          "role": "tool",
+          "name": "saga_saft_check",
+          "args": "2026-02",
+          "result": "2 probleme"
+        },
+        {
+          "role": "assistant",
+          "ro": "Februarie nu e încă închisă (ultima închidere: 31.01.2026).\nTVA deductibilă 378,00 lei, colectată 252,00 lei, deci de recuperat 126,00 lei (din care 63,00 lei taxare inversă, pe ambele părți).\nDe rezolvat pentru D406 (SAF-T): clientul „Client fara cod” nu are CUI; contul 628 nu are mapare SAF-T.",
+          "en": "February is not closed yet. Deductible VAT 378.00, collected 252.00, so 126.00 lei to recover. To fix for SAF-T: a customer without a tax ID, account 628 not mapped for SAF-T."
+        }
+      ]
+    },
+    {
+      "title_ro": "Factură cu TVA la încasare",
+      "title_en": "Purchase with VAT on collection",
+      "messages": [
+        {
+          "role": "user",
+          "ro": "Creează factura de achiziție FT-101 de la Furnizor Test SRL, din 10.03.2026: servicii 1.000 lei + TVA 21%, cu TVA la încasare.",
+          "en": "Create purchase invoice FT-101 from Furnizor Test SRL, 10 Mar 2026: services 1,000 lei + 21% VAT, VAT on collection."
+        },
+        {
+          "role": "tool",
+          "name": "saga_partners",
+          "args": "\"Furnizor Test\"",
+          "result": "00004 · 401.00004"
+        },
+        {
+          "role": "tool",
+          "name": "saga_create_purchase_invoice",
+          "args": "simulare",
+          "result": "nimic salvat · previzualizare SAGA"
+        },
+        {
+          "role": "assistant",
+          "ro": "Iată ce va înregistra SAGA (nimic salvat încă):\n628 = 401.00004  1.000,00\n4428.TP = 401.00004  210,00\nTotal de plată 1.210,00 lei; TVA rămâne în 4428 până la plată. Salvez?",
+          "en": "Here is what SAGA will post (nothing saved yet). Total 1,210.00 lei; the VAT waits in 4428 until payment. Save it?"
+        },
+        {
+          "role": "user",
+          "ro": "Da, salvează.",
+          "en": "Yes, save it."
+        },
+        {
+          "role": "tool",
+          "name": "saga_create_purchase_invoice",
+          "args": "salvare",
+          "result": "backup demo-saga-mcp-20261202-112154.fbk"
+        },
+        {
+          "role": "tool",
+          "name": "saga_document",
+          "args": "1032",
+          "result": "validat · NIR 1 · neachitat 1.210,00"
+        },
+        {
+          "role": "assistant",
+          "ro": "Gata: FT-101 e validată în SAGA, NIR 1, neachitat 1.210,00 lei. Înainte am făcut backup complet al bazei.",
+          "en": "Done: FT-101 is posted in SAGA, NIR 1, 1,210.00 lei unpaid. A full backup was taken first."
+        }
+      ]
+    },
+    {
+      "title_ro": "Factură în EUR și încasarea ei",
+      "title_en": "A EUR invoice and its payment",
+      "messages": [
+        {
+          "role": "user",
+          "ro": "Facturează Nordic Parts AB: 2 zile consultanță × 400 EUR, factura NP-7 din 12.03.2026, curs BNR 4,9871, taxare inversă.",
+          "en": "Invoice Nordic Parts AB: 2 days of consulting × 400 EUR, invoice NP-7 of 12 Mar 2026, BNR rate 4.9871, reverse charge."
+        },
+        {
+          "role": "tool",
+          "name": "saga_create_sales_invoice",
+          "args": "EUR · simulare",
+          "result": "3.989,68 lei = 800,00 EUR"
+        },
+        {
+          "role": "assistant",
+          "ro": "SAGA va înregistra:\n4111.00004 = 704  3.989,68\n(800,00 EUR × 4,9871, fără TVA). Salvez?",
+          "en": "SAGA will post 3,989.68 lei (800.00 EUR × 4.9871, no VAT). Save it?"
+        },
+        {
+          "role": "user",
+          "ro": "Da.",
+          "en": "Yes."
+        },
+        {
+          "role": "tool",
+          "name": "saga_create_sales_invoice",
+          "args": "salvare",
+          "result": "validat · neachitat 800,00 EUR"
+        },
+        {
+          "role": "user",
+          "ro": "Am încasat azi, 20.03, cei 800 EUR în contul în euro. Cursul BNR e 5,0123.",
+          "en": "We received the 800 EUR today, 20 Mar, in the euro account. BNR rate is 5.0123."
+        },
+        {
+          "role": "tool",
+          "name": "saga_record_payment",
+          "args": "simulare",
+          "result": "2 înregistrări"
+        },
+        {
+          "role": "assistant",
+          "ro": "Încasarea stinge factura la cursul ei, iar diferența de curs merge separat, ca în SAGA:\n5124.1 = 4111.00004  3.989,68\n5124.1 = 7651  20,16\nSalvez?",
+          "en": "The receipt clears the invoice at its own rate; the 20.16 lei exchange gain is booked separately (7651), as SAGA does. Save it?"
+        },
+        {
+          "role": "user",
+          "ro": "Da.",
+          "en": "Yes."
+        },
+        {
+          "role": "tool",
+          "name": "saga_record_payment",
+          "args": "salvare",
+          "result": "backup demo-saga-mcp-20261202-112155.fbk"
+        },
+        {
+          "role": "tool",
+          "name": "saga_partner_balances",
+          "args": "00004",
+          "result": "neachitat 0,00"
+        },
+        {
+          "role": "assistant",
+          "ro": "Salvat. Nordic Parts AB are sold 0 (în EUR și în lei); câștig din curs 20,16 lei în 7651.",
+          "en": "Saved. Nordic Parts AB is at zero (in EUR and in lei); 20.16 lei exchange gain in 7651."
+        }
+      ]
+    }
+  ]
+}

@@ -22,6 +22,17 @@ conturi analitice, articole, gestiuni, facturi, plăți) este experimentală, de
 
 ---
 
+<a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo-poster.png" width="240" align="right" alt="Demo video: a chat with an AI assistant using saga-mcp"></a>
+
+**Demo video** (73 s, [MP4](docs/media/saga-mcp-demo.mp4), Romanian with English subtitles): three user stories in a chat
+with an assistant using saga-mcp — *what state is the February VAT return in*, *create a purchase invoice with VAT on
+collection* (preview, confirm, save, read back) and *a EUR invoice and its payment at a different rate*. Every number
+in it is a real tool result on the synthetic test database ([transcript](docs/media/demo-transcript.json)). Rebuild it
+with `SAGA_TEST_FB_PASSWORD=… SAGA_DEMO_DB=/path/demo.fdb npx tsx scripts/demo/record.ts`, then
+`python3 scripts/demo/render.py` (Pillow and ffmpeg).
+
+<br clear="right">
+
 ## Contents
 
 - [What it can do](#what-it-can-do)
