@@ -1,5 +1,7 @@
 # saga-mcp
 
+[![npm](https://img.shields.io/npm/v/saga-c-mcp?label=npm%20saga-c-mcp)](https://www.npmjs.com/package/saga-c-mcp) [![Claude Desktop extension](https://img.shields.io/github/v/release/klove-app/saga-mcp?label=Claude%20Desktop%20.mcpb&include_prereleases)](https://github.com/klove-app/saga-mcp/releases/latest) [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.klove--app%2Fsaga--mcp-blue)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.klove-app/saga-mcp) [![License: Apache-2.0](https://img.shields.io/github/license/klove-app/saga-mcp)](LICENSE)
+
 *English: [README.md](README.md)*
 
 Server [MCP](https://modelcontextprotocol.io) neoficial, gratuit și open-source, care permite unui asistent AI
@@ -18,7 +20,7 @@ activează doar explicit, cu simulare (dry run) implicită și backup înainte d
 
 ---
 
-<a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo-poster.png" width="240" align="right" alt="Video demo: o conversație cu un asistent AI care folosește saga-mcp"></a>
+<a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo.gif" width="260" align="right" alt="Demo: o conversație cu un asistent AI care folosește saga-mcp (clic pentru video complet)"></a>
 
 **Utilizare zilnică:** [ghidul pas cu pas](docs/GHID.md) ([in English](docs/GUIDE.md)) — instalare în Claude
 Desktop cu un dublu clic, ce puteți întreba, cum funcționează scrierea, probleme frecvente.

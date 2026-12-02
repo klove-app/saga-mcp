@@ -1,5 +1,7 @@
 # saga-mcp
 
+[![npm](https://img.shields.io/npm/v/saga-c-mcp?label=npm%20saga-c-mcp)](https://www.npmjs.com/package/saga-c-mcp) [![Claude Desktop extension](https://img.shields.io/github/v/release/klove-app/saga-mcp?label=Claude%20Desktop%20.mcpb&include_prereleases)](https://github.com/klove-app/saga-mcp/releases/latest) [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.klove--app%2Fsaga--mcp-blue)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.klove-app/saga-mcp) [![License: Apache-2.0](https://img.shields.io/github/license/klove-app/saga-mcp)](LICENSE)
+
 An unofficial, free and open-source [MCP](https://modelcontextprotocol.io) server that lets an AI assistant
 (Claude Desktop, or any MCP client) **read** the accounting data of a **SAGA C.** firm database:
 trial balance, general ledger, journal, suppliers and customers with open invoices, purchase and sales
@@ -22,7 +24,7 @@ conturi analitice, articole, gestiuni, facturi, plăți) este experimentală, de
 
 ---
 
-<a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo-poster.png" width="240" align="right" alt="Demo video: a chat with an AI assistant using saga-mcp"></a>
+<a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo.gif" width="260" align="right" alt="Demo: a chat with an AI assistant using saga-mcp (click for the full video)"></a>
 
 **Using it day to day:** the step-by-step [user guide](docs/GUIDE.md) ([în română](docs/GHID.md)) — install in
 Claude Desktop with one double-click, what to ask, how writing works, common problems.
