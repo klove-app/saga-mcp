@@ -40,7 +40,8 @@ Claude Desktop afișează un formular:
 | Port Firebird | Lăsați `3050`. |
 | Permite scrierea | Lăsați **oprit** la început. |
 
-Apoi porniți extensia (comutatorul **Enabled**).
+Apăsați **Save**, apoi porniți extensia (comutatorul **Enabled**). Doar salvarea nu pornește nimic: până nu e
+pornit **Enabled**, Claude nu vede SAGA.
 
 ## 3. Verificați
 
@@ -125,7 +126,7 @@ nu face salarii. Acestea rămân în SAGA.
 
 - **Claude Desktop**: extensia de mai sus.
 - **Alte aplicații care rulează servere MCP locale** (de ex. Codex de la OpenAI, Cursor, VS Code): se configurează
-  manual, cu comanda `node …\dist\index.js` și aceleași setări ca variabile de mediu. Vedeți
+  manual, cu comanda `npx -y saga-c-mcp` (pachetul npm [`saga-c-mcp`](https://www.npmjs.com/package/saga-c-mcp)) și aceleași setări ca variabile de mediu. Vedeți
   [instalarea manuală din README](../README.ro.md#instalare-pe-windows-alături-de-saga).
 - **ChatGPT pe web**: se conectează doar la servere MCP găzduite pe internet (HTTPS). saga-mcp rulează local, lângă
   baza SAGA, deci ChatGPT pe web nu îl poate folosi direct. Ar trebui un server public cu autentificare, adică baza

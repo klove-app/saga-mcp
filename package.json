@@ -1,5 +1,5 @@
 {
-  "name": "saga-mcp",
+  "name": "saga-c-mcp",
   "version": "0.1.0",
   "description": "Unofficial MCP server for SAGA C. (Romanian accounting software): read your own SAGA Firebird database from Claude and other MCP clients",
   "license": "Apache-2.0",
@@ -13,6 +13,7 @@
   },
   "type": "module",
   "bin": {
+    "saga-c-mcp": "dist/index.js",
     "saga-mcp": "dist/index.js"
   },
   "main": "dist/index.js",
@@ -33,7 +34,8 @@
     "test:unit": "node --import tsx --test test/unit.test.ts",
     "fixture:create": "tsx scripts/create-synthetic-db.ts",
     "build:mcpb": "tsx scripts/build-mcpb.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepublishOnly": "npm run build"
   },
   "keywords": [
     "mcp",

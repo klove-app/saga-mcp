@@ -38,7 +38,8 @@ Nothing else needs installing: Claude Desktop already has everything the extensi
 | Firebird port | Leave `3050`. |
 | Allow writing | Leave **off** at first. |
 
-Then switch the extension on (**Enabled**).
+Click **Save**, then switch the extension on (**Enabled**). Saving alone starts nothing: until **Enabled** is on,
+Claude does not see SAGA.
 
 ## 3. Check
 
@@ -121,7 +122,7 @@ What it does **not** do: close the month, month-end exchange revaluation, e-Fact
 
 - **Claude Desktop**: the extension above.
 - **Other apps that run local MCP servers** (e.g. OpenAI's Codex, Cursor, VS Code): configure by hand with the
-  command `node …\dist\index.js` and the same settings as environment variables. See the
+  command `npx -y saga-c-mcp` (npm package [`saga-c-mcp`](https://www.npmjs.com/package/saga-c-mcp)) and the same settings as environment variables. See the
   [manual setup in the README](../README.md#setup-on-windows-with-saga).
 - **ChatGPT on the web**: it only connects to MCP servers hosted on the internet (HTTPS). saga-mcp runs locally next
   to the SAGA database, so web ChatGPT cannot use it directly. That would need a public server with

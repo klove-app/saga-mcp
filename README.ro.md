@@ -240,6 +240,10 @@ npm run build
 (Fără git: descărcați depozitul ca ZIP, dezarhivați-l în `C:\Users\<utilizator>\saga-mcp` și rulați ultimele
 trei comenzi în acel folder.)
 
+**Sau din npm, fără git și fără build:** pachetul se numește [`saga-c-mcp`](https://www.npmjs.com/package/saga-c-mcp).
+Peste tot unde ghidul scrie `node dist\index.js`, folosiți `npx -y saga-c-mcp` (de ex. `npx -y saga-c-mcp --check`),
+iar în configurația Claude Desktop de mai jos puneți `"command": "npx", "args": ["-y", "saga-c-mcp"]`.
+
 ### 2. Găsiți baza firmei și parola Firebird
 
 - **Baza de date:** fiecare firmă este un folder în folderul SAGA, de exemplu `C:\SAGA C.3.0\0001\`, care conține

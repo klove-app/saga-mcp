@@ -230,6 +230,10 @@ npm run build
 (Without git: download the repository as a ZIP, unpack it to `C:\Users\<you>\saga-mcp`, then run the last
 three commands in that folder.)
 
+**Or from npm, without git or a build:** the package is [`saga-c-mcp`](https://www.npmjs.com/package/saga-c-mcp).
+Wherever this guide says `node dist\index.js`, use `npx -y saga-c-mcp` instead (e.g. `npx -y saga-c-mcp --check`),
+and in the Claude Desktop config below put `"command": "npx", "args": ["-y", "saga-c-mcp"]`.
+
 ### 2. Find your firm's database and the Firebird password
 
 - **Database:** every firm is a folder in the SAGA folder, e.g. `C:\SAGA C.3.0\0001\`, containing
