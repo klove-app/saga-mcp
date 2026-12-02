@@ -20,6 +20,9 @@ activează doar explicit, cu simulare (dry run) implicită și backup înainte d
 
 <a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo-poster.png" width="240" align="right" alt="Video demo: o conversație cu un asistent AI care folosește saga-mcp"></a>
 
+**Utilizare zilnică:** [ghidul pas cu pas](docs/GHID.md) ([in English](docs/GUIDE.md)) — instalare în Claude
+Desktop cu un dublu clic, ce puteți întreba, cum funcționează scrierea, probleme frecvente.
+
 **Video demo** (73 s, [MP4](docs/media/saga-mcp-demo.mp4), în română cu subtitrare în engleză): trei situații reale
 într-o conversație cu un asistent care folosește saga-mcp — *în ce stare e decontul de TVA pe februarie*, *creează o
 factură de achiziție cu TVA la încasare* (previzualizare, confirmare, salvare, verificare) și *o factură în EUR încasată
@@ -211,6 +214,12 @@ Ce face serverul ca să limiteze expunerea:
   (stdio). Nu face alte conexiuni de rețea și nu trimite telemetrie.
 
 ## Instalare pe Windows, alături de SAGA
+
+**Cel mai simplu: extensia pentru Claude Desktop.** Dublu clic pe `saga-mcp-<versiune>.mcpb`, completați folderul
+SAGA și parola Firebird, gata; Claude Desktop are propriul Node.js. Vedeți [ghidul](docs/GHID.md). Fișierul se
+construiește cu `npm install && npm run build:mcpb` (→ `build/saga-mcp-<versiune>.mcpb`).
+
+Instalarea manuală de mai jos e pentru alți clienți MCP sau dacă preferați să-l rulați singur.
 
 Aveți nevoie de: SAGA C. 3.0 (cu serverul său Firebird 3, serviciul Windows `Firebird30_Saga` sau similar),
 [Node.js](https://nodejs.org) 20 sau mai nou (programul de instalare LTS este potrivit) și un client MCP, de

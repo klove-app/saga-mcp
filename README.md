@@ -24,6 +24,9 @@ conturi analitice, articole, gestiuni, facturi, plăți) este experimentală, de
 
 <a href="docs/media/saga-mcp-demo.mp4"><img src="docs/media/saga-mcp-demo-poster.png" width="240" align="right" alt="Demo video: a chat with an AI assistant using saga-mcp"></a>
 
+**Using it day to day:** the step-by-step [user guide](docs/GUIDE.md) ([în română](docs/GHID.md)) — install in
+Claude Desktop with one double-click, what to ask, how writing works, common problems.
+
 **Demo video** (73 s, [MP4](docs/media/saga-mcp-demo.mp4), Romanian with English subtitles): three user stories in a chat
 with an assistant using saga-mcp — *what state is the February VAT return in*, *create a purchase invoice with VAT on
 collection* (preview, confirm, save, read back) and *a EUR invoice and its payment at a different rate*. Every number
@@ -201,6 +204,12 @@ What this server does to limit exposure:
   (stdio). It makes no other network connections and sends no telemetry.
 
 ## Setup on Windows with SAGA
+
+**Easiest: the Claude Desktop extension.** Double-click `saga-mcp-<version>.mcpb`, fill in the SAGA folder and the
+Firebird password, done; Claude Desktop brings its own Node.js. See the [user guide](docs/GUIDE.md). Build the file
+yourself with `npm install && npm run build:mcpb` (→ `build/saga-mcp-<version>.mcpb`).
+
+The manual setup below is for other MCP clients, or if you prefer to run it yourself.
 
 You need: SAGA C. 3.0 (with its Firebird 3 server, Windows service `Firebird30_Saga` or similar),
 [Node.js](https://nodejs.org) 20 or newer (the LTS installer is fine), and an MCP client such as
