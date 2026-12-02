@@ -553,11 +553,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     );
     const sup = await ro.call('saga_partner_balances', { kind: 'suppliers', partner_code: '00001', as_of: '2026-03-31' });
     assert.equal(sup.partners[0]?.unpaid_by_currency?.EUR, undefined);
-    const badRate = await rw.call('saga_record_payment', {
-      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-25', document_number: 'OP-X',
-      allocations: [{ invoice_id: newId, amount: 1 }], payment_rate: 5,
-    });
-    assert.match(badRate.problems.join(' '), /only used for foreign-currency/);
+
 
     // Mixing currencies or paying a lei invoice from the EUR account is refused.
     const lei = (await ro.call('saga_open_invoices', { kind: 'suppliers', partner_code: '00003', as_of: '2026-03-31' })).invoices.find((i: any) => !i.currency);
@@ -567,6 +563,11 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     });
     assert.match(mixed.problems.join(' '), /same currency/);
     assert.match(mixed.problems.join(' '), /foreign-currency account/);
+    const badRate = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-25', document_number: 'OP-X',
+      allocations: [{ invoice_id: lei.id, amount: 1 }], payment_rate: 5,
+    });
+    assert.match(badRate.problems.join(' '), /only used for foreign-currency/);
 
     const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31', level: 'analytic' });
     assert.equal(tb.balanced, true);
