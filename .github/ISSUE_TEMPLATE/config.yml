@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Întrebare / Question"
+    url: https://github.com/klove-app/saga-mcp/discussions/categories/q-a
+    about: "Cum instalez, ce pot întreba, cum funcționează ceva. / How to install, what to ask, how something works."
+  - name: "Ghid de instalare (RO) / User guide (EN)"
+    url: https://github.com/klove-app/saga-mcp/blob/main/docs/GHID.md
+    about: "Pas cu pas, cu probleme frecvente. / Step by step, with common problems: docs/GUIDE.md"

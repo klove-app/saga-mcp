@@ -1,0 +1,32 @@
+name: "Idee / Feature request"
+description: "Ce ar trebui să știe sau să facă asistentul cu SAGA. / What the assistant should be able to read or do in SAGA."
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Formular public: **fără date ale clienților**. / Public form: **no client data**.
+  - type: textarea
+    id: need
+    attributes:
+      label: "Ce ați vrea să puteți face? / What would you like to do?"
+      description: "Cel mai util: întrebarea exactă pe care ați pune-o asistentului. / Most useful: the exact question you would ask."
+      placeholder: "De exemplu: „Ce clienți nu au plătit de peste 60 de zile, grupați pe agent?”"
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: "Cum faceți asta azi în SAGA? / How do you do it in SAGA today?"
+      description: "Meniul, raportul sau situația din SAGA, dacă există. / The SAGA menu or report, if any."
+  - type: dropdown
+    id: kind
+    attributes:
+      label: "Tip / Kind"
+      options:
+        - "Citire, raport sau verificare / Reading, a report or a check"
+        - "Introducere de documente (scriere) / Entering documents (writing)"
+        - "Instalare sau configurare / Installation or setup"
+        - "Altceva / Something else"
+    validations:
+      required: true

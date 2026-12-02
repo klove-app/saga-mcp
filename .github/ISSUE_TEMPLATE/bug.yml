@@ -1,0 +1,66 @@
+name: "Problemă / Bug report"
+description: "Ceva nu merge sau dă un rezultat greșit. / Something fails or gives a wrong result."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Nu atașați date ale clienților** (nume, CUI, CNP, sume reale, baze .fdb, backup-uri). Acest formular este public.
+        Înlocuiți datele reale cu exemple. Mesajele de eroare sunt utile; parola Firebird nu.
+
+        **Do not attach client data** (names, tax IDs, CNP, real amounts, .fdb databases, backups). This form is public.
+        Replace real data with examples. Error messages help; the Firebird password does not belong here.
+  - type: textarea
+    id: what
+    attributes:
+      label: "Ce s-a întâmplat? / What happened?"
+      description: "Ce ați întrebat sau ce ați făcut, și ce ați primit. / What you asked or did, and what you got."
+      placeholder: "Am întrebat „Ce facturi de la furnizori sunt restante?” și am primit eroarea …"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Ce vă așteptați? / What did you expect?"
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: "Mesajul de eroare / Error message"
+      description: "Copiați textul erorii, dacă există (fără date ale clienților). / Paste the error text, if any."
+      render: text
+  - type: dropdown
+    id: client
+    attributes:
+      label: "Unde îl folosiți? / Which app?"
+      options:
+        - "Claude Desktop (extensia .mcpb / the .mcpb extension)"
+        - "Claude Code"
+        - "Altă aplicație MCP / Another MCP client (npx saga-c-mcp)"
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: "Unde e baza SAGA? / Where is the SAGA database?"
+      options:
+        - "Pe același calculator / On this computer"
+        - "Pe un server în rețea / On a network server"
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: "Versiuni / Versions"
+      description: "saga-mcp (Settings → Extensions), Windows, SAGA C.. / saga-mcp, Windows and SAGA C. versions."
+      placeholder: "saga-mcp 0.1.1, Windows 11, SAGA C. 3.0 …"
+  - type: dropdown
+    id: writes
+    attributes:
+      label: "Scrierea era activată? / Was writing enabled?"
+      options:
+        - "Nu, doar citire / No, read-only"
+        - "Da / Yes"
+    validations:
+      required: true
