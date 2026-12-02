@@ -10,6 +10,7 @@
  * Skipped when these are missing.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { after, before, describe, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -584,5 +585,25 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     assert.deepEqual(r.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount]), [['4111.00001', '704', 500]]);
     const d = await ro.call('saga_document', { kind: 'sales', id: r.document_id });
     assert.deepEqual([d.header.tip, d.header.tip_o, d.header.neachitat], ['T', '007', 500]);
+  });
+
+  test('a failed attach leaves nothing behind that keeps the process alive', async () => {
+    // node-firebird treats a closed socket as a lost connection and reattaches a second later unless the
+    // connection is marked detached (src/db.ts relies on the driver's private fields for that). The orphan
+    // attachment kept the process alive and held a database created meanwhile, so a full test run on a new
+    // database path never ended. Checked in a child process: it must end by itself after a failed attach.
+    const missing = t.database.replace(/[^\\/]+$/, `missing-${process.pid}.fdb`);
+    const child = spawn(process.execPath, ['--import', 'tsx', 'test/failed-attach-child.ts', t.host, String(t.port), missing, t.user], {
+      env: { ...process.env, SAGA_TEST_FB_PASSWORD: t.password },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    child.stdout.on('data', (b) => (out += b));
+    child.stderr.on('data', (b) => (out += b));
+    const killer = setTimeout(() => child.kill(), 8000); // the driver's reconnect fires after 1 s
+    const code = await new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
+    clearTimeout(killer);
+    assert.equal(code, 0, `child did not end by itself (killed after 8 s): ${out}`);
+    assert.match(out, /attach failed as expected/);
   });
 });
