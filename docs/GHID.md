@@ -20,7 +20,7 @@ iar el citește direct din baza SAGA de pe calculatorul dvs. și răspunde cu ci
 
 ## 1. Instalați extensia
 
-1. Descărcați fișierul **`saga-mcp-<versiune>.mcpb`**.
+1. Descărcați fișierul **`saga-mcp-<versiune>.mcpb`** din [Releases](https://github.com/klove-app/saga-mcp/releases/latest).
 2. Faceți dublu clic pe el; se deschide Claude Desktop cu fereastra de instalare.
    Dacă nu se deschide: Claude Desktop → **Settings → Extensions**, apoi trageți fișierul în fereastră.
 3. Apăsați **Install**.

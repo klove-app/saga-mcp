@@ -62,7 +62,10 @@ async function main() {
       'computer or your network. Read-only by default. Optional EXPERIMENTAL writing (partners, invoices, payments) runs a preview ' +
       'first, refuses while SAGA is open, and takes a full backup before every save. Not affiliated with SAGA Software S.R.L. ' +
       'Neoficial, gratuit și open-source: Claude citește firmele din SAGA C.; scrierea este opțională și experimentală.',
-    author: { name: 'saga-mcp contributors' },
+    author: { name: 'saga-mcp contributors', url: pkg.homepage },
+    repository: { type: 'git', url: pkg.repository.url.replace(/^git\+/, '') },
+    homepage: pkg.homepage,
+    support: pkg.bugs.url,
     icon: 'icon.png',
     license: 'Apache-2.0',
     keywords: ['saga', 'contabilitate', 'accounting', 'romania', 'firebird', 'tva', 'saft'],

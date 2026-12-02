@@ -215,7 +215,7 @@ Ce face serverul ca să limiteze expunerea:
 
 ## Instalare pe Windows, alături de SAGA
 
-**Cel mai simplu: extensia pentru Claude Desktop.** Dublu clic pe `saga-mcp-<versiune>.mcpb`, completați folderul
+**Cel mai simplu: extensia pentru Claude Desktop.** Descărcați `saga-mcp-<versiune>.mcpb` din [Releases](https://github.com/klove-app/saga-mcp/releases/latest) și dați dublu clic pe el, completați folderul
 SAGA și parola Firebird, gata; Claude Desktop are propriul Node.js. Vedeți [ghidul](docs/GHID.md). Fișierul se
 construiește cu `npm install && npm run build:mcpb` (→ `build/saga-mcp-<versiune>.mcpb`).
 
@@ -231,7 +231,7 @@ Deschideți **Command Prompt** (sau PowerShell) și rulați:
 
 ```bat
 cd %USERPROFILE%
-git clone <repository-url> saga-mcp
+git clone https://github.com/klove-app/saga-mcp.git
 cd saga-mcp
 npm install
 npm run build

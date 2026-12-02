@@ -20,7 +20,7 @@ straight from the SAGA database on your computer.
 
 ## 1. Install the extension
 
-1. Download **`saga-mcp-<version>.mcpb`**.
+1. Download **`saga-mcp-<version>.mcpb`** from [Releases](https://github.com/klove-app/saga-mcp/releases/latest).
 2. Double-click it; Claude Desktop opens its install window.
    If it does not: Claude Desktop → **Settings → Extensions**, then drag the file into the window.
 3. Click **Install**.

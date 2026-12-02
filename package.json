@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Unofficial MCP server for SAGA C. (Romanian accounting software): read your own SAGA Firebird database from Claude and other MCP clients",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/klove-app/saga-mcp.git"
+  },
+  "homepage": "https://github.com/klove-app/saga-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/klove-app/saga-mcp/issues"
+  },
   "type": "module",
   "bin": {
     "saga-mcp": "dist/index.js"

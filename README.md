@@ -205,7 +205,7 @@ What this server does to limit exposure:
 
 ## Setup on Windows with SAGA
 
-**Easiest: the Claude Desktop extension.** Double-click `saga-mcp-<version>.mcpb`, fill in the SAGA folder and the
+**Easiest: the Claude Desktop extension.** Download `saga-mcp-<version>.mcpb` from [Releases](https://github.com/klove-app/saga-mcp/releases/latest) and double-click it, fill in the SAGA folder and the
 Firebird password, done; Claude Desktop brings its own Node.js. See the [user guide](docs/GUIDE.md). Build the file
 yourself with `npm install && npm run build:mcpb` (→ `build/saga-mcp-<version>.mcpb`).
 
@@ -221,7 +221,7 @@ Open **Command Prompt** (or PowerShell) and run:
 
 ```bat
 cd %USERPROFILE%
-git clone <repository-url> saga-mcp
+git clone https://github.com/klove-app/saga-mcp.git
 cd saga-mcp
 npm install
 npm run build
