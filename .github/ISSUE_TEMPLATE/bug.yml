@@ -53,7 +53,7 @@ body:
     id: versions
     attributes:
       label: "Versiuni / Versions"
-      description: "saga-mcp (Settings → Extensions), Windows, SAGA C.. / saga-mcp, Windows and SAGA C. versions."
+      description: "saga-mcp (Settings → Extensions), Windows, SAGA C. / saga-mcp, Windows and SAGA C. versions."
       placeholder: "saga-mcp 0.1.1, Windows 11, SAGA C. 3.0 …"
   - type: dropdown
     id: writes
