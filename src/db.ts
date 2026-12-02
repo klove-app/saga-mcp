@@ -57,13 +57,24 @@ export function describeDbError(err: unknown, cfg: Config): string {
  * Attach via the callback API so that, when the attach fails (wrong path,
  * wrong password, database offline), the half-open socket the driver created
  * can be closed; otherwise it would stay open for the life of the process.
+ *
+ * The connection is marked as detached first. Otherwise the driver treats the
+ * close as a lost connection and, a second later, reconnects and attaches
+ * again in the background: an attachment nobody owns, which keeps the process
+ * alive and, if the database appears meanwhile (a test creating it), holds it
+ * open.
  */
 export function attachClosingOnError<T>(opts: object): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     (Firebird.attach as (o: object, cb: (err: unknown, db: T) => void) => void)(opts, (err, db) => {
       if (err) {
         try {
-          (cnx as { _socket?: { destroy(): void } } | undefined)?._socket?.destroy();
+          const c = cnx as { _isDetach?: boolean; _retry_connection_id?: ReturnType<typeof setTimeout>; _socket?: { destroy(): void } } | undefined;
+          if (c) {
+            c._isDetach = true;
+            clearTimeout(c._retry_connection_id);
+            c._socket?.destroy();
+          }
         } catch {
           /* ignore */
         }
