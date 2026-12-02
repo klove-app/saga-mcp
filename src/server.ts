@@ -177,7 +177,7 @@ export function buildServer(cfg: Config): McpServer {
       title: 'Open (unpaid) invoices',
       description:
         'Unpaid supplier invoices (kind=suppliers) or customer invoices (kind=customers), with due dates and days overdue. ' +
-        'as_of (YYYY-MM-DD) gives the situation at a past date.',
+        'Foreign-currency invoices are included with currency and unpaid_currency. as_of (YYYY-MM-DD) gives the situation at a past date.',
       inputSchema: { firm, kind: partnerKind, partner_code: z.string().optional(), as_of: z.string().optional(), only_overdue: z.boolean().optional(), limit },
       annotations: READ,
     },
@@ -200,10 +200,13 @@ export function buildServer(cfg: Config): McpServer {
     'saga_documents',
     {
       title: 'Purchase / sales documents',
-      description: 'Purchase (intrari) or sales (iesiri) documents in a period with totals.',
+      description:
+        'Purchase (intrari) or sales (iesiri) documents in a period with totals. currency=true lists the foreign-currency ones instead ' +
+        '(SAGA keeps them apart: purchases in INTRD, sales in EXPORT).',
       inputSchema: {
         firm, kind: docKind, date_from: dateFrom, date_to: dateTo,
-        partner_code: z.string().optional(), number: z.string().optional(), only_unposted: z.boolean().optional(), limit, offset,
+        partner_code: z.string().optional(), number: z.string().optional(), only_unposted: z.boolean().optional(),
+        currency: z.boolean().optional().describe('true = foreign-currency documents.'), limit, offset,
       },
       annotations: READ,
     },
@@ -215,10 +218,13 @@ export function buildServer(cfg: Config): McpServer {
     {
       title: 'One document with lines',
       description: 'One purchase or sales document: header, lines, the ledger entries it produced and the payments linked to it.',
-      inputSchema: { firm, kind: docKind, id: z.number().int().describe('Document id (ID_INTRARE / ID_IESIRE) from saga_documents.') },
+      inputSchema: {
+        firm, kind: docKind, id: z.number().int().describe('Document id (ID_INTRARE / ID_IESIRE) from saga_documents or saga_open_invoices.'),
+        currency: z.boolean().optional().describe('true = a foreign-currency document; when omitted, both kinds are searched.'),
+      },
       annotations: READ,
     },
-    read((q, a: { kind: R.DocKind; id: number }) => R.documentDetail(q, a)),
+    read((q, a: { kind: R.DocKind; id: number; currency?: boolean }) => R.documentDetail(q, a)),
   );
 
   server.registerTool(
@@ -350,8 +356,9 @@ const lineSchema = z.object({
   article_code: z.string().optional().describe('Existing SAGA article code (required for stock items).'),
   warehouse: z.string().optional().describe('Existing warehouse (gestiune) code, required with article_code.'),
   description: z.string().optional(),
+  unit: z.string().optional().describe('Unit of measure (e.g. BUC, ORE, TONE) for a line without an article.'),
   quantity: z.number(),
-  unit_price: z.number().describe('Unit price without VAT, in RON.'),
+  unit_price: z.number().describe('Unit price without VAT, in RON, or in the invoice currency when currency is set.'),
   vat_rate: z.number().describe('VAT percent: 0, 5, 9, 11, 19 or 21.'),
 });
 
@@ -379,6 +386,15 @@ function registerWriteTools(server: McpServer, cfg: Config) {
     due_date: z.string().optional(),
     note: z.string().optional(),
     lines: z.array(lineSchema).min(1),
+    currency: z
+      .string()
+      .optional()
+      .describe('ISO code (EUR, USD...) for a foreign-currency invoice; omit for lei. SAGA keeps these apart (purchases in INTRD, sales in EXPORT).'),
+    exchange_rate: z.number().optional().describe('Required with currency: lei for one unit of the currency (e.g. the BNR rate 4.9871), max 4 decimals.'),
+    reverse_charge: z
+      .boolean()
+      .optional()
+      .describe('Reverse charge (taxare inversa). Purchases: e.g. EU services, SAGA self-assesses the VAT (4426 = 4427). Sales: every line must have vat_rate 0.'),
     allow_duplicate_number: z.boolean().optional(),
     accept_saga_warnings: z
       .boolean()
@@ -392,11 +408,11 @@ function registerWriteTools(server: McpServer, cfg: Config) {
     {
       title: '[EXPERIMENTAL] Create and post a purchase invoice',
       description:
-        'EXPERIMENTAL. Inserts a supplier invoice and posts it with SAGA\'s own INTRARI_VALID procedure. Dry run by default; ' +
+        'EXPERIMENTAL. Inserts a supplier invoice and posts it with SAGA\'s own procedure (INTRARI_VALID, or INTRARI_V_VALID for a ' +
+        'foreign-currency invoice). Dry run by default; ' +
         'saving takes a full backup first and refuses if SAGA is open on the firm. Supplier, articles, warehouses and accounts must already exist.',
       inputSchema: {
         ...invoiceShape,
-        reverse_charge: z.boolean().optional().describe('Reverse charge (taxare inversa), e.g. EU services.'),
         vat_on_collection: z
           .boolean()
           .optional()
@@ -412,7 +428,8 @@ function registerWriteTools(server: McpServer, cfg: Config) {
     {
       title: '[EXPERIMENTAL] Create and post a sales invoice',
       description:
-        'EXPERIMENTAL. Inserts a customer invoice and posts it with SAGA\'s own IESIRI_VALID procedure (closed-period check and stock warnings are SAGA\'s; ' +
+        'EXPERIMENTAL. Inserts a customer invoice and posts it with SAGA\'s own procedure (IESIRI_VALID, or IESIRI_V_VALID for a foreign-currency ' +
+        'invoice; closed-period check and stock warnings are SAGA\'s; ' +
         'cost of goods sold (607 = 371) is posted by SAGA at month-end closing, not here). ' +
         'Dry run by default; saving takes a full backup first. The invoice number must be given (no automatic series).',
       inputSchema: invoiceShape,
@@ -426,18 +443,22 @@ function registerWriteTools(server: McpServer, cfg: Config) {
     {
       title: '[EXPERIMENTAL] Record a cash/bank payment or receipt',
       description:
-        'EXPERIMENTAL. Records a supplier payment or customer receipt against posted invoices of one partner (cash 531x or bank 512x, RON only), ' +
+        'EXPERIMENTAL. Records a supplier payment or customer receipt against posted invoices of one partner (cash 531x or bank 512x), ' +
         'the way the SAGA program does: one ledger entry, links to the invoices and lower unpaid amounts; for purchase invoices with VAT on collection ' +
-        'also the 4426 = 4428 entry for the VAT share paid. Dry run by default; saving takes a backup first.',
+        'also the 4426 = 4428 entry for the VAT share paid. Foreign-currency invoices: amounts are in the invoice currency, booked in lei at the ' +
+        'invoice rate (exchange differences come from SAGA\'s month-end closing); all invoices of one payment must share currency and rate. ' +
+        'Dry run by default; saving takes a backup first.',
       inputSchema: {
         firm,
         direction: z.enum(['supplier_payment', 'customer_receipt']),
         method: z.enum(['cash', 'bank']),
-        treasury_account: z.string().describe('e.g. 5311 or 5121.1'),
+        treasury_account: z.string().describe('e.g. 5311 or 5121.1; 5124x / 5314x are foreign-currency bank / cash accounts.'),
         date: z.string(),
         document_number: z.string().describe('Receipt, payment order or bank statement number.'),
         explanation: z.string().optional(),
-        allocations: z.array(z.object({ invoice_id: z.number().int(), amount: z.number() })).min(1),
+        allocations: z
+          .array(z.object({ invoice_id: z.number().int(), amount: z.number().describe('In lei, or in the invoice currency for a foreign-currency invoice.') }))
+          .min(1),
         ...writeCommon,
       },
       annotations: WRITE,

@@ -49,9 +49,9 @@ Read tools (always available; every one runs in a Firebird `READ ONLY` transacti
 | `saga_journal` | Registru jurnal: entries of a period, filterable by account, kind and text |
 | `saga_journal_sources` | Which kinds of entries exist (invoices, cash, bank, closing…) |
 | `saga_partners` | Suppliers / customers search (personal codes masked) |
-| `saga_open_invoices` | Unpaid invoices at a date with days overdue |
+| `saga_open_invoices` | Unpaid invoices at a date with days overdue, foreign-currency invoices included (amount in the currency and in lei) |
 | `saga_partner_balances` | Per partner: open invoices vs. the partner's ledger balance, with the difference |
-| `saga_documents` / `saga_document` | Purchase (intrări) and sales (ieșiri) documents; one document with lines, ledger entries and payments |
+| `saga_documents` / `saga_document` | Purchase (intrări) and sales (ieșiri) documents, in lei or (`currency: true`) in foreign currency; one document with lines, ledger entries and payments |
 | `saga_stock` / `saga_stock_movements` | Stock per warehouse and article at a date (with an estimated value); movements of one article |
 | `saga_cash_bank_balances` / `saga_cash_bank_register` | Balances of 531x/512x accounts; register of one account |
 | `saga_vat_summary` | Turnover of 4423/4424/4426/4427/4428 and net/VAT by rate (not a D300) |
@@ -298,10 +298,19 @@ Enabled only with `SAGA_MCP_ENABLE_WRITES=1` (or the `--enable-writes` argument)
 | `saga_create_account` | Creates an analytic account under an existing synthetic one (e.g. `5121.2` for a new bank account) with **SAGA's own** `INSSIN` procedure |
 | `saga_create_article` | Adds an article (product or service) with name, unit, VAT rate and type; the code comes from SAGA's `MAXCOD` |
 | `saga_create_warehouse` | Adds a warehouse (gestiune); code from SAGA's `MAXCOD`, valuation method from the firm settings |
-| `saga_create_purchase_invoice` | Inserts a supplier invoice (header + lines) and posts it with **SAGA's own** `INTRARI_VALID` procedure; supports reverse charge and suppliers with VAT on collection (TVA la încasare) |
-| `saga_create_sales_invoice` | Inserts a customer invoice and posts it with **SAGA's own** `IESIRI_VALID` procedure |
-| `saga_record_payment` | Records a supplier payment or customer receipt (cash 531x or bank 512x, RON) against posted invoices of one partner; for purchases with VAT on collection it also moves the paid share of the VAT from 4428 to 4426, as SAGA does |
+| `saga_create_purchase_invoice` | Inserts a supplier invoice (header + lines) and posts it with **SAGA's own** procedure (`INTRARI_VALID`, or `INTRARI_V_VALID` for an invoice in a foreign currency); supports reverse charge and suppliers with VAT on collection (TVA la încasare) |
+| `saga_create_sales_invoice` | Inserts a customer invoice and posts it with **SAGA's own** procedure (`IESIRI_VALID`, or `IESIRI_V_VALID` in a foreign currency); supports reverse charge (taxare inversă, lines with 0% VAT) |
+| `saga_record_payment` | Records a supplier payment or customer receipt (cash 531x or bank 512x, including the currency accounts 5124 / 5314) against posted invoices of one partner; for purchases with VAT on collection it also moves the paid share of the VAT from 4428 to 4426, as SAGA does; for invoices in a foreign currency the amount is in that currency |
 | `saga_backup` | Takes a full Firebird backup (`.fbk`) of the firm database |
+
+**Foreign currency.** Give `currency` (e.g. `EUR`) and `exchange_rate` (lei for one unit, e.g. the BNR rate
+`4.9871`) and enter prices in the currency. SAGA keeps these invoices in their own tables (purchases in `INTRD`,
+sales in `EXPORT`); the tool fills them the way the SAGA program does (lei value per line =
+quantity × `ROUND(price × rate, 4)` for purchases, `ROUND(value × rate, 2)` for sales; purchase VAT =
+`ROUND(value in currency × VAT% × rate, 2)`) and posts them with SAGA's own procedure. A payment of such an
+invoice is entered in the currency and booked in lei **at the invoice's own rate**, exactly as SAGA does;
+the exchange difference to the payment-day rate is booked by SAGA's month-end closing (*Diferențe de curs*), not
+here. All invoices in one payment must share the currency and the rate.
 
 How a save works:
 
@@ -329,8 +338,8 @@ What these tools will not do:
 - write raw ledger rows for anything other than the payment recipe above (which reproduces exactly the rows
   SAGA itself creates for a cash/bank payment: one entry, the invoice links, the reduced unpaid amount, and
   for VAT on collection one `4426 = 4428` entry per invoice);
-- **foreign-currency documents and payments** (SAGA keeps them in separate tables with exchange rates, customs,
-  commissions and exchange differences on payment; not supported yet);
+- foreign-currency imports with **customs, commission, excise or transport** added to the cost (enter those in
+  SAGA), exchange differences (SAGA's month-end closing does them) and VAT on collection on a currency invoice;
 - **firms that themselves apply VAT on collection** (TVA la încasare at the firm level; refused), and customer
   invoices with VAT on collection;
 - numbering series, e-Factura upload;
@@ -351,7 +360,13 @@ Useful if you write your own `saga_query` queries. Learned from SAGA C. 3.0 data
   forward from earlier years (`DEB_PREC`/`CRED_PREC`). Analytic accounts are written with a dot: `401.00012`.
 - **Partners:** `FURNIZORI` / `CLIENTI`; the partner's analytic account is in `ANALITIC`.
 - **Documents:** `INTRARI`/`INTR_DET` (purchases), `IESIRI`/`IES_DET` (sales); `NEACHITAT` is the unpaid
-  amount; `VALIDAT` = posted. Payments link to invoices through `NOTE_FACTURI`.
+  amount; `VALIDAT` = posted. Payments link to invoices through `NOTE_FACTURI`. `NR_NIR` (goods-received note) is
+  a running number from SAGA's `MAXCOD`; `TIP_O` is `001` on purchase invoices and `007` on sales invoices.
+- **Foreign currency:** `INTRD`/`INTRD_DET` (purchases; unpaid in the currency in `NEACHITAT_VAL`) and
+  `EXPORT`/`EXPORT_DET` (sales; `NEACHITAT` is in the currency). Payment links are in `NOTE_FACTURI_VAL`
+  (amounts in the currency); SAGA's function `REACTNEACHITATVAL` recomputes the unpaid amount. Ledger rows carry
+  `COD_VALUTA`, `CURS` and `SUMA_VAL`. `CONTURI.COD_VALUTA` stays empty even for 5124, so currency treasury
+  accounts are recognised by number (5124, 5314).
 - **Stock:** `MISCARI` (+ entries, − exits). Exits carry no price (`PRET = 0`); cost is set at month-end, so
   this server values stock at the weighted average entry price and labels it an *estimate*.
 - **Closing:** `SOCIET.DATA_INCH` is the last closed date.
@@ -372,7 +387,8 @@ npm run test:unit    # no database needed
 Integration tests run against a **synthetic** SAGA-shaped database (a fictional firm, invented partners,
 fake personal codes) that the tests build afresh from [`fixtures/synthetic-schema.sql`](fixtures/synthetic-schema.sql).
 The schema is a hand-written subset of the tables and columns this server uses; its procedures
-(`INTRARI_VALID`, `IESIRI_VALID`, `INSERTFC`, `INSSIN`, `MAXCOD`) are simplified stand-ins written for the tests,
+(`INTRARI_VALID`, `IESIRI_VALID`, `INTRARI_V_VALID`, `IESIRI_V_VALID`, `REACTNEACHITATVAL`, `INSERTFC`, `INSSIN`,
+`MAXCOD`) are simplified stand-ins written for the tests,
 not SAGA's procedures. You need a Firebird 3
 server you can create databases on:
 

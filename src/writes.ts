@@ -8,7 +8,8 @@
  *     master data is created only by its own explicit tools).
  *  2. Every call first runs as a DRY RUN inside a transaction that is rolled
  *     back. For invoices, SAGA's own posting procedure (INTRARI_VALID /
- *     IESIRI_VALID) runs in that transaction, so SAGA's own checks (closed
+ *     IESIRI_VALID, or INTRARI_V_VALID / IESIRI_V_VALID for foreign-currency
+ *     invoices) runs in that transaction, so SAGA's own checks (closed
  *     period, stock, ...) decide, and the preview shows the exact ledger rows.
  *  3. Only when dry_run=false and the dry run succeeded: refuse if other
  *     connections (e.g. the SAGA program) are attached, unless explicitly
@@ -16,7 +17,8 @@
  *  4. Ledger rows are never inserted directly for invoices; SAGA's procedure
  *     writes them. Payments follow the row pattern the SAGA program itself
  *     writes (one REGISTRU row + NOTE_FACTURI links + lower NEACHITAT, plus
- *     one 4426 = 4428 row per invoice with VAT on collection).
+ *     one 4426 = 4428 row per invoice with VAT on collection; for currency
+ *     invoices NOTE_FACTURI_VAL links and SAGA's REACTNEACHITATVAL).
  *  5. Partners and analytic accounts are created by SAGA's own procedures
  *     (INSERTFC, INSSIN), codes come from SAGA's MAXCOD. Articles and
  *     warehouses, for which SAGA has no procedure, get a plain row with the
@@ -38,6 +40,8 @@ export interface InvoiceLineInput {
   article_code?: string;
   warehouse?: string;
   description?: string;
+  /** Unit of measure for a line without an article (an article brings its own). */
+  unit?: string;
   quantity: number;
   unit_price: number;
   vat_rate: number;
@@ -50,6 +54,10 @@ export interface InvoiceInput {
   due_date?: string;
   reverse_charge?: boolean;
   vat_on_collection?: boolean;
+  /** ISO code of a foreign currency (EUR, USD...); omitted or RON = lei. unit_price is then in that currency. */
+  currency?: string;
+  /** Lei for one unit of the currency, at most 4 decimals. */
+  exchange_rate?: number;
   note?: string;
   lines: InvoiceLineInput[];
   dry_run?: boolean;
@@ -236,8 +244,9 @@ async function prepareInvoice(tx: WriteTx, kind: 'purchase' | 'sale', a: Invoice
       name: text(l.description ?? String(article?.denumire ?? ''), 60),
       warehouse: l.warehouse ?? '',
       warehouseName: text(String(wh?.denumire ?? ''), 24),
-      type: text(String(article?.den_tip ?? ''), 36),
-      unit: text(String(article?.um ?? ''), 5),
+      // The SAGA program stores the type name "Nedefinit" on lines without an article.
+      type: text(article ? String(article.den_tip ?? '') : 'Nedefinit', 36),
+      unit: text(article ? String(article.um ?? '') : (l.unit ?? ''), 5),
       qty: l.quantity, price: l.unit_price, net, vatRate: l.vat_rate, vat, total: r2(net + vat),
     });
   }
@@ -251,9 +260,10 @@ async function prepareInvoice(tx: WriteTx, kind: 'purchase' | 'sale', a: Invoice
   };
 }
 
-async function postingPreview(tx: WriteTx, id: number) {
+async function postingPreview(tx: WriteTx, id: number, currency = false) {
   const ledger = await tx.q.all(
-    `SELECT CONT_D AS DEBIT_ACCOUNT, CONT_C AS CREDIT_ACCOUNT, SUMA AS AMOUNT, EXPLICATIE AS TEXT FROM REGISTRU WHERE ID_NOTA = ? ORDER BY PK`,
+    `SELECT CONT_D AS DEBIT_ACCOUNT, CONT_C AS CREDIT_ACCOUNT, SUMA AS AMOUNT${currency ? ', COD_VALUTA AS CURRENCY, SUMA_VAL AS AMOUNT_CURRENCY' : ''},
+            EXPLICATIE AS TEXT FROM REGISTRU WHERE ID_NOTA = ? ORDER BY PK`,
     [id],
   );
   const stock = await tx.q.all(
@@ -267,82 +277,245 @@ function procResult(r: Row | undefined): { message: string; code: number } {
   return { message: String(r?.mtextmesaj ?? '').trim(), code: num(r?.succes) };
 }
 
+/** Round half away from zero to 4 decimals (Firebird ROUND), tolerant of float noise. */
+function r4(n: number): number {
+  const v = (Math.sign(n) * Math.round(Math.abs(n) * 10000 * (1 + 1e-12))) / 10000;
+  return Object.is(v, -0) ? 0 : v;
+}
+
+/** Currency of an invoice request: null for lei. */
+function currencyOf(a: InvoiceInput, problems: string[]): { code: string; rate: number } | null {
+  const code = (a.currency ?? '').trim().toUpperCase();
+  if (!code || code === 'RON' || code === 'LEI') {
+    if (a.exchange_rate !== undefined) problems.push('exchange_rate is only used together with a foreign currency.');
+    return null;
+  }
+  if (!/^[A-Z]{3}$/.test(code)) problems.push('currency must be a 3-letter ISO code such as EUR or USD.');
+  const rate = Number(a.exchange_rate);
+  if (!(rate > 0)) problems.push('exchange_rate (lei for one unit of the currency, e.g. 4.9871) is required for a foreign-currency invoice.');
+  else if (r4(rate) !== rate) problems.push('exchange_rate may have at most 4 decimals (SAGA stores 4).');
+  return { code, rate };
+}
+
+/** Next NIR (goods-received note) number, from SAGA's own MAXCOD, as the SAGA program does. */
+async function nextNir(tx: WriteTx, table: 'INTRARI' | 'INTRD'): Promise<string> {
+  const r = await tx.q.one(`EXECUTE PROCEDURE MAXCOD(?, 'NR_NIR', NULL, NULL, '', NULL, 1)`, [table]);
+  const nir = String(r?.mmaxcod ?? '').trim();
+  if (!nir) throw new UserError(`SAGA's MAXCOD returned no NIR number for ${table}.`);
+  return clip(nir, 16);
+}
+
+/** SAGA's document type code (TIP_O): 001 for purchase invoices, 007 for sales invoices. */
+const TIP_O = { purchase: '001', sale: '007' } as const;
+
 export async function createPurchaseInvoice(cfg: Config, firm: Firm, a: InvoiceInput) {
   return runGuarded(cfg, firm, a, async (tx) => {
     const p = await prepareInvoice(tx, 'purchase', a);
+    const cur = currencyOf(a, p.problems);
     if (a.vat_on_collection && a.reverse_charge) p.problems.push('vat_on_collection and reverse_charge cannot both be set.');
+    if (a.vat_on_collection && cur) p.problems.push('vat_on_collection is not supported for foreign-currency invoices.');
     if (a.vat_on_collection && new Set(p.lines.filter((l) => l.vatRate !== 0).map((l) => l.vatRate)).size > 1) {
       p.problems.push('With vat_on_collection all lines must use the same VAT rate.');
     }
-    if (p.problems.length) return { ok: false, problems: p.problems };
-    const id = await nextId(tx);
-    const unpaid = a.reverse_charge ? p.totals.net : p.totals.total;
-    await tx.exec(
-      `INSERT INTO INTRARI (ID_INTRARE, NR_NIR, NR_INTRARE, COD, DENUMIRE, TVAI, DATA, SCADENT, NEACHITAT, BAZA_TVA, TVA, TOTAL,
-                            VALIDAT, CONT_FUR, TIP, DATA_DOC, INF_SUPLM)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
-      [id, p.number, p.number, p.partner.cod, text(String(p.partner.denumire), 64), a.vat_on_collection ? 1 : 0, p.date, p.due, unpaid, p.totals.net, p.totals.vat,
-        p.totals.total, p.partner.analitic, a.reverse_charge ? 'T' : '', p.date, text(a.note, 250)],
-    );
-    for (const l of p.lines) {
-      const idu = await nextId(tx);
-      await tx.exec(
-        `INSERT INTO INTR_DET (ID_U, ID_INTRARE, COD, DENUMIRE, GESTIUNE, DEN_GEST, DEN_TIP, UM, TVA_ART, CANTITATE, PRET_UNITAR,
-                               VALOARE, TVA_DED, TOTAL, CONT)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [idu, id, l.article, l.name, l.warehouse, l.warehouseName, l.type, l.unit, l.vatRate, l.qty, l.price, l.net, l.vat, l.total, l.account],
-      );
+    if (cur && !a.allow_duplicate_number) {
+      const dup = await tx.q.one(`SELECT FIRST 1 ID_INTRARE AS ID FROM INTRD WHERE COD = ? AND NR_INTRARE = ?`, [a.partner_code, p.number]);
+      if (dup) p.problems.push(`A foreign-currency document with number ${p.number} already exists (id ${dup.id}).`);
     }
-    const res = procResult(await tx.q.one(`EXECUTE PROCEDURE INTRARI_VALID(?)`, [id]));
-    if (res.code !== 0) return { ok: false, saga_message: res.message || `INTRARI_VALID returned SUCCES=${res.code}`, document_id: id };
-    const posted = await tx.q.one(`SELECT VALIDAT FROM INTRARI WHERE ID_INTRARE = ?`, [id]);
-    return {
-      ok: posted?.validat === 'V',
-      document_id: id,
-      document: {
-        kind: 'purchase', number: p.number, date: formatDate(p.date), supplier: p.partner.denumire, account: p.partner.analitic, ...p.totals, unpaid,
-        vat_on_collection: Boolean(a.vat_on_collection),
-      },
-      saga_message: res.message || null,
-      posting: await postingPreview(tx, id),
-    };
+    if (p.problems.length) return { ok: false, problems: p.problems };
+    return cur ? purchaseInCurrency(tx, a, p, cur) : purchaseInLei(tx, a, p);
   });
+}
+
+type Prepared = Awaited<ReturnType<typeof prepareInvoice>>;
+
+async function purchaseInLei(tx: WriteTx, a: InvoiceInput, p: Prepared) {
+  const id = await nextId(tx);
+  const nir = await nextNir(tx, 'INTRARI');
+  const unpaid = a.reverse_charge ? p.totals.net : p.totals.total;
+  await tx.exec(
+    `INSERT INTO INTRARI (ID_INTRARE, NR_NIR, NR_INTRARE, COD, DENUMIRE, TVAI, DATA, SCADENT, NEACHITAT, BAZA_TVA, TVA, TOTAL,
+                          VALIDAT, CONT_FUR, TIP, DATA_DOC, INF_SUPLM, TIP_O)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, ?, ?)`,
+    [id, nir, p.number, p.partner.cod, text(String(p.partner.denumire), 64), a.vat_on_collection ? 1 : 0, p.date, p.due, unpaid, p.totals.net, p.totals.vat,
+      p.totals.total, p.partner.analitic, a.reverse_charge ? 'T' : '', text(a.note, 250), TIP_O.purchase],
+  );
+  for (const l of p.lines) {
+    const idu = await nextId(tx);
+    await tx.exec(
+      `INSERT INTO INTR_DET (ID_U, ID_INTRARE, COD, DENUMIRE, GESTIUNE, DEN_GEST, DEN_TIP, UM, TVA_ART, CANTITATE, PRET_UNITAR,
+                             VALOARE, TVA_DED, TOTAL, CONT)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [idu, id, l.article, l.name, l.warehouse, l.warehouseName, l.type, l.unit, l.vatRate, l.qty, l.price, l.net, l.vat, l.total, l.account],
+    );
+  }
+  const res = procResult(await tx.q.one(`EXECUTE PROCEDURE INTRARI_VALID(?)`, [id]));
+  if (res.code !== 0) return { ok: false, saga_message: res.message || `INTRARI_VALID returned SUCCES=${res.code}`, document_id: id };
+  const posted = await tx.q.one(`SELECT VALIDAT FROM INTRARI WHERE ID_INTRARE = ?`, [id]);
+  return {
+    ok: posted?.validat === 'V',
+    document_id: id,
+    document: {
+      kind: 'purchase', number: p.number, nir, date: formatDate(p.date), supplier: p.partner.denumire, account: p.partner.analitic, ...p.totals, unpaid,
+      vat_on_collection: Boolean(a.vat_on_collection),
+    },
+    saga_message: res.message || null,
+    posting: await postingPreview(tx, id),
+  };
+}
+
+/**
+ * Foreign-currency purchase: header INTRD + lines INTRD_DET, posted by SAGA's INTRARI_V_VALID.
+ * Amounts follow what the SAGA program stores: unit price in lei = ROUND(price * rate, 4),
+ * line value in lei = ROUND(quantity * unit price in lei, 2), VAT in lei = ROUND(value in currency * VAT% * rate, 2).
+ */
+async function purchaseInCurrency(tx: WriteTx, a: InvoiceInput, p: Prepared, cur: { code: string; rate: number }) {
+  const lines = p.lines.map((l) => {
+    const puLei = r4(l.price * cur.rate);
+    const valLei = r2(l.qty * puLei);
+    // SAGA computes the VAT from the currency value: ROUND(value in currency * rate% * exchange rate, 2).
+    const vat = r2(((l.net * l.vatRate) / 100) * cur.rate);
+    return { ...l, puLei, valLei, vat, total: r2(valLei + vat) };
+  });
+  const valVal = r2(lines.reduce((s, l) => s + l.net, 0));
+  const valLei = r2(lines.reduce((s, l) => s + l.valLei, 0));
+  const vat = r2(lines.reduce((s, l) => s + l.vat, 0));
+  // Reverse charge: the supplier is owed only the net amount; otherwise also the VAT, converted at the same rate.
+  const unpaidVal = a.reverse_charge ? valVal : r2(valVal + vat / cur.rate);
+  const id = await nextId(tx);
+  const nir = await nextNir(tx, 'INTRD');
+  await tx.exec(
+    `INSERT INTO INTRD (ID_INTRARE, NR_NIR, NR_INTRARE, COD, DENUMIRE, TVAI, CONT_FUR, DATA, SCADENT, NEACHITAT, NEACHITAT_VAL,
+                        COD_VALUTA, CURS, CURS_TVA, VAL_VAL, VAL_LEI, BAZA_TVA, TOTAL, VALIDAT, TVA, TIP, DATA_DOC, INF_SUPLM, TIP_O)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, ?, ?)`,
+    [id, nir, p.number, p.partner.cod, text(String(p.partner.denumire), 64), p.partner.analitic, p.date, p.due, unpaidVal,
+      cur.code, cur.rate, cur.rate, valVal, valLei, valLei, r2(valLei + vat), vat, a.reverse_charge ? 'T' : '', text(a.note, 250), TIP_O.purchase],
+  );
+  for (const l of lines) {
+    const idu = await nextId(tx);
+    await tx.exec(
+      `INSERT INTO INTRD_DET (ID_U, ID_INTRARE, GESTIUNE, DEN_GEST, COD, DENUMIRE, DEN_TIP, UM, CANTITATE, PU_VAL, PU_LEI,
+                              VAL_VAL, VAL_LEI, BAZA_TVA, TVA_P, TVA, TOTAL, CONT)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [idu, id, l.warehouse, l.warehouseName, l.article, l.name, l.type, l.unit, l.qty, l.price, l.puLei,
+        l.net, l.valLei, l.valLei, l.vatRate, l.vat, l.total, l.account],
+    );
+  }
+  const res = procResult(await tx.q.one(`EXECUTE PROCEDURE INTRARI_V_VALID(?)`, [id]));
+  if (res.code !== 0) return { ok: false, saga_message: res.message || `INTRARI_V_VALID returned SUCCES=${res.code}`, document_id: id };
+  const posted = await tx.q.one(`SELECT VALIDAT, NEACHITAT_VAL FROM INTRD WHERE ID_INTRARE = ?`, [id]);
+  return {
+    ok: posted?.validat === 'V',
+    document_id: id,
+    document: {
+      kind: 'purchase', number: p.number, nir, date: formatDate(p.date), supplier: p.partner.denumire, account: p.partner.analitic,
+      currency: cur.code, exchange_rate: cur.rate, net_currency: valVal, net_lei: valLei, vat_lei: vat, total_lei: r2(valLei + vat),
+      unpaid_currency: num(posted?.neachitat_val), reverse_charge: Boolean(a.reverse_charge),
+    },
+    saga_message: res.message || null,
+    posting: await postingPreview(tx, id, true),
+  };
 }
 
 export async function createSalesInvoice(cfg: Config, firm: Firm, a: InvoiceInput) {
   return runGuarded(cfg, firm, a, async (tx) => {
-    if (a.reverse_charge) return { ok: false, problems: ['reverse_charge is only supported for purchases.'] };
+    if (a.vat_on_collection) return { ok: false, problems: ['vat_on_collection is only supported for purchases.'] };
     const p = await prepareInvoice(tx, 'sale', a);
-    if (p.problems.length) return { ok: false, problems: p.problems };
-    const id = await nextId(tx);
-    await tx.exec(
-      `INSERT INTO IESIRI (NR_IESIRE, ID_IESIRE, COD, DENUMIRE, TVAI, DATA, SCADENT, BAZA_TVA, TVA, VALIDAT, TOTAL, NEACHITAT,
-                           CONT_CLI, TIP, DATA_DOC, INF_SUPLM)
-       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?, ?, ?, '', ?, ?)`,
-      [p.number, id, p.partner.cod, text(String(p.partner.denumire), 64), p.date, p.due, p.totals.net, p.totals.vat, p.totals.total,
-        p.totals.total, p.partner.analitic, p.date, text(a.note, 250)],
-    );
-    for (const l of p.lines) {
-      const idu = await nextId(tx);
-      await tx.exec(
-        `INSERT INTO IES_DET (ID_U, ID_IESIRE, GESTIUNE, DEN_GEST, COD, DENUMIRE, DEN_TIP, UM, TVA_ART, CANTITATE, PRET_UNITAR, PU_TVA,
-                              VALOARE, TVA_DED, TOTAL, CONT)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [idu, id, l.warehouse, l.warehouseName, l.article, l.name, l.type, l.unit, l.vatRate, l.qty, l.price,
-          r2(l.price * (1 + l.vatRate / 100)), l.net, l.vat, l.total, l.account],
-      );
+    const cur = currencyOf(a, p.problems);
+    if (a.reverse_charge && p.lines.some((l) => l.vatRate !== 0)) {
+      p.problems.push('With reverse_charge (taxare inversa) on a sale every line must have vat_rate 0: the customer accounts for the VAT.');
     }
-    const res = procResult(await tx.q.one(`EXECUTE PROCEDURE IESIRI_VALID(?)`, [id]));
-    if (res.code !== 0) return { ok: false, saga_message: res.message || `IESIRI_VALID returned SUCCES=${res.code}`, document_id: id };
-    const posted = await tx.q.one(`SELECT VALIDAT FROM IESIRI WHERE ID_IESIRE = ?`, [id]);
+    if (cur && !a.allow_duplicate_number) {
+      const dup = await tx.q.one(`SELECT FIRST 1 ID_IESIRE AS ID FROM EXPORT WHERE NR_IESIRE = ? AND EXTRACT(YEAR FROM DATA) = ?`, [p.number, p.date.getFullYear()]);
+      if (dup) p.problems.push(`A foreign-currency document with number ${p.number} already exists (id ${dup.id}).`);
+    }
+    if (p.problems.length) return { ok: false, problems: p.problems };
+    return cur ? saleInCurrency(tx, a, p, cur) : saleInLei(tx, a, p);
+  });
+}
+
+async function saleInLei(tx: WriteTx, a: InvoiceInput, p: Prepared) {
+  const id = await nextId(tx);
+  await tx.exec(
+    `INSERT INTO IESIRI (NR_IESIRE, ID_IESIRE, COD, DENUMIRE, TVAI, DATA, SCADENT, BAZA_TVA, TVA, VALIDAT, TOTAL, NEACHITAT,
+                         CONT_CLI, TIP, DATA_DOC, INF_SUPLM, TIP_O)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?, ?, ?, ?, NULL, ?, ?)`,
+    [p.number, id, p.partner.cod, text(String(p.partner.denumire), 64), p.date, p.due, p.totals.net, p.totals.vat, p.totals.total,
+      p.totals.total, p.partner.analitic, a.reverse_charge ? 'T' : '', text(a.note, 250), TIP_O.sale],
+  );
+  for (const l of p.lines) {
+    const idu = await nextId(tx);
+    await tx.exec(
+      `INSERT INTO IES_DET (ID_U, ID_IESIRE, GESTIUNE, DEN_GEST, COD, DENUMIRE, DEN_TIP, UM, TVA_ART, CANTITATE, PRET_UNITAR, PU_TVA,
+                            VALOARE, TVA_DED, TOTAL, CONT)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [idu, id, l.warehouse, l.warehouseName, l.article, l.name, l.type, l.unit, l.vatRate, l.qty, l.price,
+        r2(l.price * (1 + l.vatRate / 100)), l.net, l.vat, l.total, l.account],
+    );
+  }
+  const res = procResult(await tx.q.one(`EXECUTE PROCEDURE IESIRI_VALID(?)`, [id]));
+  if (res.code !== 0) return { ok: false, saga_message: res.message || `IESIRI_VALID returned SUCCES=${res.code}`, document_id: id };
+  const posted = await tx.q.one(`SELECT VALIDAT FROM IESIRI WHERE ID_IESIRE = ?`, [id]);
+  return {
+    ok: posted?.validat === 'V',
+    document_id: id,
+    document: {
+      kind: 'sale', number: p.number, date: formatDate(p.date), customer: p.partner.denumire, account: p.partner.analitic, ...p.totals,
+      reverse_charge: Boolean(a.reverse_charge),
+    },
+    saga_message: res.message || null,
+    posting: await postingPreview(tx, id),
+  };
+}
+
+/**
+ * Foreign-currency sale: header EXPORT + lines EXPORT_DET, posted by SAGA's IESIRI_V_VALID.
+ * Line value in lei = ROUND(value in currency * rate, 2); VAT is kept both in lei and in the currency.
+ * EXPORT.NEACHITAT holds the unpaid amount in the currency.
+ */
+async function saleInCurrency(tx: WriteTx, a: InvoiceInput, p: Prepared, cur: { code: string; rate: number }) {
+  const lines = p.lines.map((l) => {
+    const valLei = r2(l.net * cur.rate);
     return {
-      ok: posted?.validat === 'V',
-      document_id: id,
-      document: { kind: 'sale', number: p.number, date: formatDate(p.date), customer: p.partner.denumire, account: p.partner.analitic, ...p.totals },
-      saga_message: res.message || null,
-      posting: await postingPreview(tx, id),
+      ...l, valLei, priceLei: r4(valLei / l.qty),
+      vat: r2((valLei * l.vatRate) / 100), vatVal: r2((l.net * l.vatRate) / 100),
     };
   });
+  const valVal = r2(lines.reduce((s, l) => s + l.net, 0));
+  const valLei = r2(lines.reduce((s, l) => s + l.valLei, 0));
+  const vat = r2(lines.reduce((s, l) => s + l.vat, 0));
+  const vatVal = r2(lines.reduce((s, l) => s + l.vatVal, 0));
+  const id = await nextId(tx);
+  await tx.exec(
+    `INSERT INTO EXPORT (NR_IESIRE, ID_IESIRE, COD, DENUMIRE, TVAI, DATA, SCADENT, COD_VALUTA, CURS, VAL_VAL, BAZA_TVA, TVA, TVA_VAL,
+                         VALIDAT, TOTAL, NEACHITAT, CONT_CLI, TIP, INF_SUPLM, DATA_DOC, TIP_O)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, NULL, ?)`,
+    [p.number, id, p.partner.cod, text(String(p.partner.denumire), 64), p.date, p.due, cur.code, cur.rate, valVal, valLei, vat, vatVal,
+      r2(valVal + vatVal), p.partner.analitic, a.reverse_charge ? 'T' : '', text(a.note, 250), TIP_O.sale],
+  );
+  for (const l of lines) {
+    const idu = await nextId(tx);
+    await tx.exec(
+      `INSERT INTO EXPORT_DET (ID_U, ID_IESIRE, GESTIUNE, DEN_GEST, COD, DENUMIRE, UM, TVA_ART, CANTITATE, PU_VAL, PRET_UNITAR,
+                               VAL_VAL, VALOARE, TVA_DED, TVA_VAL, TOTAL, CONT, DEN_TIP)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      [idu, id, l.warehouse, l.warehouseName, l.article, l.name, l.unit, l.vatRate, l.qty, l.price, l.priceLei,
+        l.net, l.valLei, l.vat, l.vatVal, l.account, l.type],
+    );
+  }
+  const res = procResult(await tx.q.one(`EXECUTE PROCEDURE IESIRI_V_VALID(?)`, [id]));
+  if (res.code !== 0) return { ok: false, saga_message: res.message || `IESIRI_V_VALID returned SUCCES=${res.code}`, document_id: id };
+  const posted = await tx.q.one(`SELECT VALIDAT, NEACHITAT FROM EXPORT WHERE ID_IESIRE = ?`, [id]);
+  return {
+    ok: posted?.validat === 'V',
+    document_id: id,
+    document: {
+      kind: 'sale', number: p.number, date: formatDate(p.date), customer: p.partner.denumire, account: p.partner.analitic,
+      currency: cur.code, exchange_rate: cur.rate, net_currency: valVal, vat_currency: vatVal, net_lei: valLei, vat_lei: vat,
+      unpaid_currency: num(posted?.neachitat), reverse_charge: Boolean(a.reverse_charge),
+    },
+    saga_message: res.message || null,
+    posting: await postingPreview(tx, id, true),
+  };
 }
 
 // ---------------------------------------------------------------- payments
@@ -353,10 +526,13 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
     const date = parseIsoDate(a.date, 'date');
     if (!a.allocations?.length) throw new UserError('allocations must list at least one invoice.');
     const supplier = a.direction === 'supplier_payment';
-    const head = supplier ? 'INTRARI' : 'IESIRI';
     const idCol = supplier ? 'ID_INTRARE' : 'ID_IESIRE';
     const noCol = supplier ? 'NR_INTRARE' : 'NR_IESIRE';
     const accCol = supplier ? 'CONT_FUR' : 'CONT_CLI';
+    // Lei invoices live in INTRARI / IESIRI, foreign-currency ones in INTRD / EXPORT.
+    const leiHead = supplier ? 'INTRARI' : 'IESIRI';
+    const valHead = supplier ? 'INTRD' : 'EXPORT';
+    const valUnpaid = supplier ? 'NEACHITAT_VAL' : 'NEACHITAT';
     const treasury = a.treasury_account.trim();
     const docNo = text(a.document_number, 16);
     if (!docNo) problems.push('document_number is required (receipt / payment order / statement number).');
@@ -369,28 +545,48 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
     }
     if (a.method === 'cash' && !treasury.startsWith('531')) problems.push('For cash, treasury_account must be a 531x account (e.g. 5311).');
     if (a.method === 'bank' && !treasury.startsWith('512')) problems.push('For bank, treasury_account must be a 512x account (e.g. 5121 or 5121.1).');
-    const tAcc = await tx.q.one(`SELECT TRIM(CONT) AS CONT, COD_VALUTA, BLOCAT FROM CONTURI WHERE CONT = ?`, [treasury]);
+    // SAGA leaves CONTURI.COD_VALUTA empty even for currency accounts; the plan of accounts
+    // marks them by number: 5124 (bank) and 5314 (cash) are foreign-currency treasury accounts.
+    const treasuryInCurrency = treasury.startsWith('5124') || treasury.startsWith('5314');
+    const tAcc = await tx.q.one(`SELECT TRIM(CONT) AS CONT, BLOCAT FROM CONTURI WHERE CONT = ?`, [treasury]);
     if (!tAcc) problems.push(`Account ${treasury} does not exist in the chart of accounts.`);
-    else {
-      if (tAcc.cod_valuta && tAcc.cod_valuta !== 'RON' && tAcc.cod_valuta !== 'LEI') problems.push('Foreign-currency accounts are not supported.');
-      if (num(tAcc.blocat) === 1) problems.push(`Account ${treasury} is blocked.`);
-    }
+    else if (num(tAcc.blocat) === 1) problems.push(`Account ${treasury} is blocked.`);
 
     const invoices: Row[] = [];
     let partnerCode: string | undefined;
     let partnerAcc: string | undefined;
+    let currency: string | undefined;
+    let rate: number | undefined;
     for (const al of a.allocations) {
       if (!(al.amount > 0)) { problems.push(`Invoice ${al.invoice_id}: amount must be > 0.`); continue; }
-      const inv = await tx.q.one(
-        `SELECT ${idCol} AS ID, ${noCol} AS NUMBER, COD, DENUMIRE, ${accCol} AS ACC, NEACHITAT, VALIDAT, TVAI, DATA FROM ${head} WHERE ${idCol} = ?`,
+      let inv = await tx.q.one(
+        `SELECT ${idCol} AS ID, ${noCol} AS NUMBER, COD, DENUMIRE, ${accCol} AS ACC, NEACHITAT AS UNPAID, VALIDAT, TVAI, DATA,
+                'RON' AS CURRENCY, 0 AS RATE
+           FROM ${leiHead} WHERE ${idCol} = ?`,
         [al.invoice_id],
       );
+      if (!inv) {
+        inv = await tx.q.one(
+          `SELECT ${idCol} AS ID, ${noCol} AS NUMBER, COD, DENUMIRE, ${accCol} AS ACC, ${valUnpaid} AS UNPAID, VALIDAT, TVAI, DATA,
+                  TRIM(COD_VALUTA) AS CURRENCY, CURS AS RATE
+             FROM ${valHead} WHERE ${idCol} = ?`,
+          [al.invoice_id],
+        );
+      }
       if (!inv) { problems.push(`Invoice ${al.invoice_id} not found among ${supplier ? 'purchases' : 'sales'}.`); continue; }
+      const inCurrency = inv.currency !== 'RON';
       if (inv.validat !== 'V') problems.push(`Invoice ${inv.number} is not posted (validated) in SAGA.`);
       if (num(soc?.is_tvai) === 1) problems.push('The firm applies VAT on collection (TVA la incasare); payments for such firms are not supported. Enter them in SAGA.');
+      if (currency !== undefined && currency !== inv.currency) problems.push('All allocated invoices must be in the same currency (lei and foreign-currency invoices are paid separately).');
+      if (rate !== undefined && inCurrency && rate !== num(inv.rate)) problems.push('All allocated foreign-currency invoices must have the same exchange rate; record one payment per invoice.');
+      currency = String(inv.currency);
+      rate = num(inv.rate);
+      if (!inCurrency && treasuryInCurrency) problems.push(`Account ${treasury} is a foreign-currency account; invoice ${inv.number} is in lei.`);
       let vatPart = 0;
       let vatRate = 0;
-      if (num(inv.tvai) === 1) {
+      if (num(inv.tvai) === 1 && inCurrency) {
+        problems.push(`Invoice ${inv.number}: VAT on collection on a foreign-currency invoice is not supported.`);
+      } else if (num(inv.tvai) === 1) {
         // Purchase from a supplier that applies VAT on collection: SAGA moves the paid share of the VAT
         // from 4428 (C_CONF.TVANEP) to 4426 (C_CONF.TVADE) with the payment.
         if (!supplier) problems.push(`Invoice ${inv.number}: customer invoices with VAT on collection are not supported.`);
@@ -404,12 +600,13 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
             [inv.id],
           );
           if (num(v?.rates) > 1) problems.push(`Invoice ${inv.number}: VAT on collection with several VAT rates is not supported.`);
-          const closes = r2(al.amount) === r2(num(inv.neachitat));
+          const closes = r2(al.amount) === r2(num(inv.unpaid));
           vatPart = closes ? r2(num(v?.tva) - num(v?.paid_vat)) : num(v?.total) ? r2((al.amount * num(v?.tva)) / num(v?.total)) : 0;
           vatRate = num(v?.rate);
         }
       }
-      if (r2(al.amount) > r2(num(inv.neachitat))) problems.push(`Invoice ${inv.number}: amount ${al.amount} exceeds the unpaid ${num(inv.neachitat)}.`);
+      const unit = inCurrency ? ` ${inv.currency}` : '';
+      if (r2(al.amount) > r4(num(inv.unpaid))) problems.push(`Invoice ${inv.number}: amount ${al.amount}${unit} exceeds the unpaid ${num(inv.unpaid)}${unit}.`);
       if (partnerCode && partnerCode !== inv.cod) problems.push('All allocated invoices must belong to the same partner.');
       if (partnerAcc && partnerAcc !== inv.acc) problems.push('All allocated invoices must use the same partner account.');
       partnerCode = String(inv.cod);
@@ -418,7 +615,11 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
     }
     if (problems.length) return { ok: false, problems };
 
-    const total = r2(invoices.reduce((s, i) => s + num(i.pay), 0));
+    const inCurrency = currency !== 'RON';
+    // A foreign-currency payment is booked in lei at the invoice's own rate, as the SAGA program does;
+    // exchange differences are left to SAGA's month-end closing (Diferente de curs).
+    const totalVal = r2(invoices.reduce((s, i) => s + num(i.pay), 0));
+    const total = inCurrency ? r2(totalVal * rate!) : totalVal;
     const name = String(invoices[0].denumire ?? '');
     const numbers = invoices.map((i) => i.number).join(',');
     const explanation = text(a.explanation ?? `${supplier ? 'Achit.' : 'Incas.'} ${name} nr.: ${numbers}`, 70);
@@ -426,13 +627,30 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
     const debit = supplier ? partnerAcc! : treasury;
     const credit = supplier ? treasury : partnerAcc!;
     const tip = a.method === 'cash' ? 'A' : '';
-    const entries: Row[] = [{ debit_account: debit, credit_account: credit, amount: total, text: explanation }];
+    const fel = (a.method === 'cash' ? 'Casa' : 'Banca') + (treasuryInCurrency ? ' - valuta' : '');
+    const entries: Row[] = [{
+      debit_account: debit, credit_account: credit, amount: total,
+      ...(inCurrency ? { currency, exchange_rate: rate, amount_currency: totalVal } : {}), text: explanation,
+    }];
     await tx.exec(
-      `INSERT INTO REGISTRU (ID_NOTA, VALIDAT, CONT_D, CONT_C, ID_CONT_D, ID_CONT_C, SUMA, EXPLICATIE, DATA, NDP, FEL_D, TIP, COD)
-       VALUES (?, 'l', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [noteId, debit, credit, debit, credit, total, explanation, date, docNo, a.method === 'cash' ? 'Casa' : 'Banca', tip, partnerCode],
+      `INSERT INTO REGISTRU (ID_NOTA, VALIDAT, CONT_D, CONT_C, ID_CONT_D, ID_CONT_C, SUMA, COD_VALUTA, CURS, SUMA_VAL, EXPLICATIE, DATA, NDP, FEL_D, TIP, COD)
+       VALUES (?, 'l', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [noteId, debit, credit, debit, credit, total, inCurrency ? currency : '', inCurrency ? rate : 0, inCurrency ? totalVal : 0,
+        explanation, date, docNo, fel, tip, partnerCode],
     );
     for (const inv of invoices) {
+      if (inCurrency) {
+        await tx.exec(`INSERT INTO NOTE_FACTURI_VAL (ID_NOTA, ID_FACTURA, DATA, SUMA) VALUES (?, ?, ?, ?)`, [noteId, inv.id, date, inv.pay]);
+        // SAGA's own function recomputes the unpaid amount in the currency from all payment links.
+        await tx.q.one(`SELECT REACTNEACHITATVAL(?, ?) AS R FROM RDB$DATABASE`, [inv.id, supplier ? 'Intrari - valuta' : 'Iesiri - valuta']);
+        const after = await tx.q.one(`SELECT ${valUnpaid} AS UNPAID FROM ${valHead} WHERE ${idCol} = ?`, [inv.id]);
+        const expected = r4(num(inv.unpaid) - num(inv.pay));
+        if (!after || Math.abs(num(after.unpaid) - expected) > 0.0001) {
+          throw new UserError(`Invoice ${inv.number}: SAGA computed an unpaid amount of ${num(after?.unpaid)} instead of ${expected}; nothing was saved.`);
+        }
+        inv.unpaid_after = num(after.unpaid);
+        continue;
+      }
       if (num(inv.vat_part) !== 0) {
         const vatText = text(`TVA deductibila la plata ${name} nr.: ${inv.number}`, 70);
         await tx.exec(
@@ -446,7 +664,7 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
         noteId, inv.id, date, inv.pay, num(inv.vat_part), num(inv.vat_part) ? num(inv.vat_rate) : 0,
       ]);
       const upd = await tx.exec(
-        `UPDATE ${head} SET NEACHITAT = NEACHITAT - ? WHERE ${idCol} = ? AND NEACHITAT >= ? RETURNING NEACHITAT`,
+        `UPDATE ${leiHead} SET NEACHITAT = NEACHITAT - ? WHERE ${idCol} = ? AND NEACHITAT >= ? RETURNING NEACHITAT`,
         [inv.pay, inv.id, inv.pay],
       );
       // Firebird returns one all-NULL row from UPDATE ... RETURNING when nothing matched.
@@ -456,14 +674,19 @@ export async function recordPayment(cfg: Config, firm: Firm, a: PaymentInput) {
     return {
       ok: true,
       note_id: noteId,
-      entry: { date: formatDate(date), debit_account: debit, credit_account: credit, amount: total, document_number: docNo, text: explanation },
+      entry: {
+        date: formatDate(date), debit_account: debit, credit_account: credit, amount: total, document_number: docNo, text: explanation,
+        ...(inCurrency ? { currency, exchange_rate: rate, amount_currency: totalVal } : {}),
+      },
       ledger_rows: entries,
       invoices: invoices.map((i) => ({
-        id: i.id, number: i.number, paid_now: i.pay, unpaid_before: num(i.neachitat), unpaid_after: num(i.unpaid_after),
+        id: i.id, number: i.number, ...(inCurrency ? { currency } : {}),
+        paid_now: i.pay, unpaid_before: num(i.unpaid), unpaid_after: num(i.unpaid_after),
         ...(num(i.vat_part) ? { vat_on_collection_moved: i.vat_part } : {}),
       })),
       caveat:
-        'SAGA has no stored procedure for payments; this follows the rows the SAGA program writes. Check the register in SAGA (Casa/Banca) after saving.',
+        'SAGA has no stored procedure for payments; this follows the rows the SAGA program writes. Check the register in SAGA (Casa/Banca) after saving.' +
+        (inCurrency ? ' The payment is booked at the invoice rate; exchange differences come from SAGA\'s month-end closing.' : ''),
     };
   });
 }

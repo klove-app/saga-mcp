@@ -354,8 +354,8 @@ export type PartnerKind = 'suppliers' | 'customers';
 
 function partnerTable(kind: PartnerKind) {
   return kind === 'suppliers'
-    ? { table: 'FURNIZORI', docs: 'INTRARI', docId: 'ID_INTRARE', docNo: 'NR_INTRARE', acc: 'CONT_FUR' }
-    : { table: 'CLIENTI', docs: 'IESIRI', docId: 'ID_IESIRE', docNo: 'NR_IESIRE', acc: 'CONT_CLI' };
+    ? { table: 'FURNIZORI', docs: 'INTRARI', docId: 'ID_INTRARE', docNo: 'NR_INTRARE', acc: 'CONT_FUR', valDocs: 'INTRD', valUnpaid: 'NEACHITAT_VAL' }
+    : { table: 'CLIENTI', docs: 'IESIRI', docId: 'ID_IESIRE', docNo: 'NR_IESIRE', acc: 'CONT_CLI', valDocs: 'EXPORT', valUnpaid: 'NEACHITAT' };
 }
 
 export async function partners(q: Q, a: { kind: PartnerKind; search?: string; code?: string; limit?: number }, maxRows: number) {
@@ -404,13 +404,25 @@ export async function openInvoices(
            d.NEACHITAT + COALESCE((SELECT SUM(nf.SUMA) FROM NOTE_FACTURI nf WHERE nf.ID_FACTURA = d.${t.docId} AND nf.DATA > ?), 0) AS UNPAID
       FROM ${t.docs} d
      WHERE ${where.join(' AND ')}`;
+  // Foreign-currency invoices: the unpaid amount is kept in the currency (payment links in NOTE_FACTURI_VAL).
+  const valSql = `
+    SELECT d.${t.docId} AS ID, d.${t.docNo} AS NUMBER, d.DATA AS DOC_DATE, d.SCADENT AS DUE_DATE, d.COD AS PARTNER_CODE,
+           d.DENUMIRE AS PARTNER_NAME, d.${t.acc} AS ACCOUNT, d.TIP AS DOC_TYPE, TRIM(d.COD_VALUTA) AS CURRENCY, d.CURS AS EXCHANGE_RATE,
+           d.${t.valUnpaid} + COALESCE((SELECT SUM(nf.SUMA) FROM NOTE_FACTURI_VAL nf WHERE nf.ID_FACTURA = d.${t.docId} AND nf.DATA > ?), 0) AS UNPAID_CURRENCY
+      FROM ${t.valDocs} d
+     WHERE ${where.join(' AND ')}`;
   const all = await q.all(`SELECT * FROM (${sql}) x WHERE ABS(x.UNPAID) >= 0.005 ORDER BY x.DUE_DATE, x.DOC_DATE`, params);
-  type OpenInvoice = Row & { total: number; unpaid: number; days_overdue: number };
-  let invoices: OpenInvoice[] = all.map((r): OpenInvoice => {
+  const valAll = await q.all(`SELECT * FROM (${valSql}) x WHERE ABS(x.UNPAID_CURRENCY) >= 0.005`, params);
+  type OpenInvoice = Row & { total?: number; unpaid: number; days_overdue: number };
+  const withOverdue = (r: Row, extra: Row): OpenInvoice => {
     const due = (r.due_date as string | null) ?? (r.doc_date as string);
-    const overdue = Math.max(0, daysBetween(due, asOf));
-    return { ...r, total: r2(num(r.total)), unpaid: r2(num(r.unpaid)), days_overdue: overdue };
-  });
+    return { ...r, ...extra, days_overdue: Math.max(0, daysBetween(due, asOf)) } as OpenInvoice;
+  };
+  let invoices: OpenInvoice[] = [
+    ...all.map((r) => withOverdue(r, { total: r2(num(r.total)), unpaid: r2(num(r.unpaid)) })),
+    // unpaid (lei) = the currency amount at the invoice rate, i.e. the book value before SAGA's month-end revaluation.
+    ...valAll.map((r) => withOverdue(r, { unpaid_currency: r2(num(r.unpaid_currency)), unpaid: r2(num(r.unpaid_currency) * num(r.exchange_rate)) })),
+  ].sort((x, y) => String(x.due_date ?? x.doc_date).localeCompare(String(y.due_date ?? y.doc_date)) || String(x.doc_date).localeCompare(String(y.doc_date)));
   if (a.only_overdue) invoices = invoices.filter((i) => i.days_overdue > 0);
   const limit = clampLimit(a.limit, maxRows, 200);
   const totalUnpaid = r2(invoices.reduce((s, i) => s + i.unpaid, 0));
@@ -421,7 +433,9 @@ export async function openInvoices(
     invoice_count: invoices.length,
     total_unpaid: totalUnpaid,
     total_overdue: totalOverdue,
-    note: 'Negative amounts are credit notes or advances not yet offset. Reverse-charge purchases (doc_type T) exclude VAT from the unpaid amount.',
+    note:
+      'Negative amounts are credit notes or advances not yet offset. Reverse-charge purchases (doc_type T) exclude VAT from the unpaid amount. ' +
+      'Foreign-currency invoices carry currency and unpaid_currency (pay them in that currency); their unpaid in lei is at the invoice rate.',
     invoices: invoices.slice(0, limit),
     truncated: invoices.length > limit,
   };
@@ -506,19 +520,27 @@ export async function partnerBalances(
 
 export type DocKind = 'purchases' | 'sales';
 
-function docTables(kind: DocKind) {
+function docTables(kind: DocKind, currency = false) {
+  if (currency) {
+    return kind === 'purchases'
+      ? { head: 'INTRD', lines: 'INTRD_DET', id: 'ID_INTRARE', no: 'NR_INTRARE', acc: 'CONT_FUR', partners: 'FURNIZORI', unpaid: 'NEACHITAT_VAL' }
+      : { head: 'EXPORT', lines: 'EXPORT_DET', id: 'ID_IESIRE', no: 'NR_IESIRE', acc: 'CONT_CLI', partners: 'CLIENTI', unpaid: 'NEACHITAT' };
+  }
   return kind === 'purchases'
-    ? { head: 'INTRARI', lines: 'INTR_DET', id: 'ID_INTRARE', no: 'NR_INTRARE', acc: 'CONT_FUR', partners: 'FURNIZORI' }
-    : { head: 'IESIRI', lines: 'IES_DET', id: 'ID_IESIRE', no: 'NR_IESIRE', acc: 'CONT_CLI', partners: 'CLIENTI' };
+    ? { head: 'INTRARI', lines: 'INTR_DET', id: 'ID_INTRARE', no: 'NR_INTRARE', acc: 'CONT_FUR', partners: 'FURNIZORI', unpaid: 'NEACHITAT' }
+    : { head: 'IESIRI', lines: 'IES_DET', id: 'ID_IESIRE', no: 'NR_IESIRE', acc: 'CONT_CLI', partners: 'CLIENTI', unpaid: 'NEACHITAT' };
 }
 
 export async function documents(
   q: Q,
-  a: { kind: DocKind; date_from: string; date_to: string; partner_code?: string; number?: string; only_unposted?: boolean; limit?: number; offset?: number },
+  a: {
+    kind: DocKind; date_from: string; date_to: string; partner_code?: string; number?: string; only_unposted?: boolean; currency?: boolean;
+    limit?: number; offset?: number;
+  },
   maxRows: number,
 ) {
   const { from, to, fromS, toS } = dateRange(a.date_from, a.date_to);
-  const t = docTables(a.kind);
+  const t = docTables(a.kind, a.currency);
   const where = ['DATA >= ?', 'DATA <= ?'];
   const params: Params = [from, to];
   if (a.partner_code) { where.push('COD = ?'); params.push(a.partner_code); }
@@ -526,6 +548,27 @@ export async function documents(
   if (a.only_unposted) where.push(`VALIDAT <> 'V'`);
   const limit = clampLimit(a.limit, maxRows, 200);
   const offset = a.offset ?? 0;
+  if (a.currency) {
+    const sumV = await q.one(
+      `SELECT COUNT(*) AS N, COALESCE(SUM(BAZA_TVA),0) AS NET, COALESCE(SUM(TVA),0) AS VAT FROM ${t.head} WHERE ${where.join(' AND ')}`,
+      params,
+    );
+    const rowsV = await q.all(
+      `SELECT ${t.id} AS ID, ${t.no} AS NUMBER, DATA AS DOC_DATE, SCADENT AS DUE_DATE, COD AS PARTNER_CODE, DENUMIRE AS PARTNER_NAME,
+              ${t.acc} AS ACCOUNT, TIP AS DOC_TYPE, TRIM(COD_VALUTA) AS CURRENCY, CURS AS EXCHANGE_RATE, VAL_VAL AS NET_CURRENCY,
+              BAZA_TVA AS NET, TVA AS VAT, ${t.unpaid} AS UNPAID_CURRENCY, VALIDAT AS POSTED_FLAG
+         FROM ${t.head} WHERE ${where.join(' AND ')} ORDER BY DATA, ${t.id} ROWS ? TO ?`,
+      [...params, offset + 1, offset + limit],
+    );
+    return {
+      kind: a.kind,
+      currency_documents: true,
+      period: { from: fromS, to: toS },
+      summary: { documents: num(sumV?.n), net_lei: r2(num(sumV?.net)), vat_lei: r2(num(sumV?.vat)) },
+      offset,
+      documents: rowsV.map((r) => ({ ...r, posted: r.posted_flag === 'V' })),
+    };
+  }
   const sum = await q.one(
     `SELECT COUNT(*) AS N, COALESCE(SUM(BAZA_TVA),0) AS NET, COALESCE(SUM(TVA),0) AS VAT, COALESCE(SUM(TOTAL),0) AS TOTAL, COALESCE(SUM(NEACHITAT),0) AS UNPAID
        FROM ${t.head} WHERE ${where.join(' AND ')}`,
@@ -548,18 +591,31 @@ export async function documents(
   };
 }
 
-export async function documentDetail(q: Q, a: { kind: DocKind; id: number }) {
-  const t = docTables(a.kind);
-  const head = await q.one(`SELECT * FROM ${t.head} WHERE ${t.id} = ?`, [a.id]);
+export async function documentDetail(q: Q, a: { kind: DocKind; id: number; currency?: boolean }) {
+  // Ids come from one shared generator, so an id not found among lei documents is looked up among currency ones.
+  let currency = Boolean(a.currency);
+  let t = docTables(a.kind, currency);
+  let head = await q.one(`SELECT * FROM ${t.head} WHERE ${t.id} = ?`, [a.id]);
+  if (!head && a.currency === undefined) {
+    currency = true;
+    t = docTables(a.kind, true);
+    head = await q.one(`SELECT * FROM ${t.head} WHERE ${t.id} = ?`, [a.id]);
+  }
   if (!head) throw new UserError(`No ${a.kind === 'purchases' ? 'purchase' : 'sales'} document with id ${a.id}.`);
+  const lineCols = !currency
+    ? `PRET_UNITAR AS UNIT_PRICE, VALOARE AS NET, TVA_ART AS VAT_RATE, TVA_DED AS VAT, TOTAL`
+    : a.kind === 'purchases'
+      ? `PU_VAL AS UNIT_PRICE_CURRENCY, PU_LEI AS UNIT_PRICE, VAL_VAL AS NET_CURRENCY, VAL_LEI AS NET, TVA_P AS VAT_RATE, TVA AS VAT, TOTAL`
+      : `PU_VAL AS UNIT_PRICE_CURRENCY, PRET_UNITAR AS UNIT_PRICE, VAL_VAL AS NET_CURRENCY, VALOARE AS NET, TVA_ART AS VAT_RATE, TVA_DED AS VAT,
+         TVA_VAL AS VAT_CURRENCY`;
   const lines = await q.all(
-    `SELECT COD AS ARTICLE_CODE, DENUMIRE AS DESCRIPTION, GESTIUNE AS WAREHOUSE, UM AS UNIT, CANTITATE AS QUANTITY,
-            PRET_UNITAR AS UNIT_PRICE, VALOARE AS NET, TVA_ART AS VAT_RATE, TVA_DED AS VAT, TOTAL, CONT AS ACCOUNT
+    `SELECT COD AS ARTICLE_CODE, DENUMIRE AS DESCRIPTION, GESTIUNE AS WAREHOUSE, UM AS UNIT, CANTITATE AS QUANTITY, ${lineCols}, CONT AS ACCOUNT
        FROM ${t.lines} WHERE ${t.id} = ? ORDER BY PK`,
     [a.id],
   );
   const ledger = await q.all(
-    `SELECT DATA AS ENTRY_DATE, CONT_D AS DEBIT_ACCOUNT, CONT_C AS CREDIT_ACCOUNT, SUMA AS AMOUNT, EXPLICATIE AS TEXT, FEL_D AS SOURCE
+    `SELECT DATA AS ENTRY_DATE, CONT_D AS DEBIT_ACCOUNT, CONT_C AS CREDIT_ACCOUNT, SUMA AS AMOUNT${currency ? ', COD_VALUTA AS CURRENCY, SUMA_VAL AS AMOUNT_CURRENCY' : ''},
+            EXPLICATIE AS TEXT, FEL_D AS SOURCE
        FROM REGISTRU WHERE ID_NOTA = ? ORDER BY PK`,
     [a.id],
   );
@@ -567,13 +623,13 @@ export async function documentDetail(q: Q, a: { kind: DocKind; id: number }) {
     `SELECT nf.ID_NOTA AS NOTE_ID, nf.DATA AS PAYMENT_DATE, nf.SUMA AS AMOUNT,
             (SELECT FIRST 1 r.FEL_D FROM REGISTRU r WHERE r.ID_NOTA = nf.ID_NOTA) AS SOURCE,
             (SELECT FIRST 1 r.NDP FROM REGISTRU r WHERE r.ID_NOTA = nf.ID_NOTA) AS DOC_NO
-       FROM NOTE_FACTURI nf WHERE nf.ID_FACTURA = ? ORDER BY nf.DATA`,
+       FROM ${currency ? 'NOTE_FACTURI_VAL' : 'NOTE_FACTURI'} nf WHERE nf.ID_FACTURA = ? ORDER BY nf.DATA`,
     [a.id],
   );
   // Keep the header readable: drop empty / zero columns.
   const header: Row = {};
   for (const [k, v] of Object.entries(head)) if (v !== null && v !== '' && v !== 0) header[k] = v;
-  return { kind: a.kind, header, lines, ledger_entries: ledger, payments };
+  return { kind: a.kind, ...(currency ? { currency_document: true, payments_in: 'currency' } : {}), header, lines, ledger_entries: ledger, payments };
 }
 
 // ---------------------------------------------------------------- stock

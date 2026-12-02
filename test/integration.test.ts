@@ -121,7 +121,7 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     assert.equal(c.opening.debit, 2000);
     assert.equal(c.closing.debit, 2000 - 500 + 200 + 121);
     const bal = await ro.call('saga_cash_bank_balances', { as_of: '2026-02-28' });
-    assert.deepEqual(bal.accounts.map((a: any) => [a.account, a.balance]), [['5121.1', 7985], ['5311', 1821]]);
+    assert.deepEqual(bal.accounts.map((a: any) => [a.account, a.balance]), [['5121.1', 7985], ['5124.1', 0], ['5311', 1821]]);
     const bad = await ro.call('saga_cash_bank_register', { account: '401', date_from: '2026-02-01', date_to: '2026-02-28' });
     assert.match(bad.error, /cash \(531x\) or bank \(512x\)/);
   });
@@ -289,6 +289,10 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     const one = await ro.call('saga_document', { kind: 'purchases', id: newId });
     assert.equal(one.header.validat, 'V');
     assert.equal(one.header.neachitat, 363);
+    assert.equal(one.header.tip_o, '001'); // SAGA's document type code for purchase invoices
+    assert.match(String(one.header.nr_nir), /^\d+$/); // NIR comes from SAGA's MAXCOD sequence, not the invoice number
+    assert.equal(one.header.data_doc, undefined);
+    assert.equal(one.lines[0].description, 'Servicii transport martie');
     const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31' });
     assert.equal(tb.balanced, true);
   });
@@ -426,5 +430,126 @@ describe('saga-mcp against the synthetic SAGA-shaped database', { skip: !enabled
     const wh = await rw.call('saga_create_warehouse', { name: 'Depozit nou', dry_run: false });
     assert.equal(wh.mode, 'committed', JSON.stringify(wh));
     assert.equal(wh.warehouse.cod, '0001');
+  });
+
+  test('write: foreign-currency purchases (reverse charge and normal) and sales, posted by SAGA\'s V_VALID procedures', async () => {
+    const rc = await rw.call('saga_create_purchase_invoice', {
+      partner_code: '00003', number: 'G-EUR-1', date: '2026-03-20', currency: 'eur', exchange_rate: 4.9871, reverse_charge: true, dry_run: false,
+      lines: [{ account: '628', description: 'Consultanta EUR', quantity: 1, unit_price: 1000, vat_rate: 21 }],
+    });
+    assert.equal(rc.mode, 'committed', JSON.stringify(rc));
+    assert.deepEqual(
+      rc.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount, x.currency, x.amount_currency]),
+      [['628', '401.00003', 4987.1, 'EUR', 1000], ['4426', '4427', 1047.29, '', 0]],
+    );
+    assert.equal(rc.document.unpaid_currency, 1000);
+    assert.equal(rc.document.nir, '1');
+
+    const normal = await rw.call('saga_create_purchase_invoice', {
+      partner_code: '00001', number: 'A-EUR-1', date: '2026-03-20', currency: 'EUR', exchange_rate: 5, dry_run: false,
+      lines: [{ account: '628', description: 'Servicii EUR', quantity: 2, unit_price: 100, vat_rate: 21 }],
+    });
+    assert.equal(normal.mode, 'committed', JSON.stringify(normal));
+    assert.deepEqual(
+      normal.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount, x.amount_currency]),
+      [['628', '401.00001', 1000, 200], ['4426', '401.00001', 210, 42]],
+    );
+    assert.equal(normal.document.unpaid_currency, 242);
+    const vatRule = await rw.call('saga_create_purchase_invoice', {
+      partner_code: '00003', number: 'G-EUR-2', date: '2026-03-20', currency: 'EUR', exchange_rate: 5.0123, reverse_charge: true,
+      lines: [{ account: '628', description: 'x', unit: 'KG', quantity: 10000, unit_price: 0.37, vat_rate: 9 }],
+    });
+    // Lei value = 10000 * ROUND(0.37 * 5.0123, 4) = 18546.00. SAGA's VAT = ROUND(3700 EUR * 9% * 5.0123, 2) = 1669.10,
+    // not 9% of the lei value (1669.14).
+    assert.deepEqual(vatRule.posting.ledger.map((x: any) => x.amount), [18546, 1669.1]);
+
+    const sale = await rw.call('saga_create_sales_invoice', {
+      partner_code: '00001', number: 'EXP-1', date: '2026-03-21', currency: 'EUR', exchange_rate: 5.1, dry_run: false,
+      lines: [{ account: '704', description: 'Servicii export', unit: 'ORE', quantity: 3, unit_price: 50, vat_rate: 21 }],
+    });
+    assert.equal(sale.mode, 'committed', JSON.stringify(sale));
+    assert.deepEqual(
+      sale.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount, x.amount_currency]),
+      [['4111.00001', '704', 765, 150], ['4111.00001', '4427', 160.65, 31.5]],
+    );
+    assert.equal(sale.document.unpaid_currency, 181.5);
+    const detail = await ro.call('saga_document', { kind: 'sales', id: sale.document_id });
+    assert.equal(detail.currency_document, true);
+    assert.deepEqual([detail.lines[0].unit, detail.lines[0].unit_price, detail.lines[0].net, detail.lines[0].vat_currency], ['ORE', 255, 765, 31.5]);
+    assert.equal(detail.header.tip_o, '007');
+
+    const missingRate = await rw.call('saga_create_sales_invoice', {
+      partner_code: '00001', number: 'EXP-2', date: '2026-03-21', currency: 'EUR',
+      lines: [{ account: '704', description: 'x', quantity: 1, unit_price: 1, vat_rate: 21 }],
+    });
+    assert.match(missingRate.problems.join(' '), /exchange_rate/);
+    const rcSale = await rw.call('saga_create_sales_invoice', {
+      partner_code: '00001', number: 'EXP-3', date: '2026-03-21', currency: 'EUR', exchange_rate: 5, reverse_charge: true,
+      lines: [{ account: '704', description: 'x', quantity: 1, unit_price: 1, vat_rate: 21 }],
+    });
+    assert.match(rcSale.problems.join(' '), /vat_rate 0/);
+    const dup = await rw.call('saga_create_purchase_invoice', {
+      partner_code: '00001', number: 'A-EUR-1', date: '2026-03-20', currency: 'EUR', exchange_rate: 5,
+      lines: [{ account: '628', description: 'x', quantity: 1, unit_price: 1, vat_rate: 21 }],
+    });
+    assert.match(dup.problems.join(' '), /already exists/);
+
+    const open = await ro.call('saga_open_invoices', { kind: 'customers', partner_code: '00001', as_of: '2026-03-31' });
+    const exp = open.invoices.find((i: any) => i.number === 'EXP-1');
+    assert.deepEqual([exp.currency, exp.unpaid_currency, exp.unpaid], ['EUR', 181.5, 925.65]);
+    const docs = await ro.call('saga_documents', { kind: 'purchases', date_from: '2026-03-01', date_to: '2026-03-31', currency: true });
+    assert.equal(docs.summary.documents, 2);
+
+    // Customer receipt into the EUR bank account, at the invoice rate.
+    const tooMuch = await rw.call('saga_record_payment', {
+      direction: 'customer_receipt', method: 'bank', treasury_account: '5124.1', date: '2026-03-25', document_number: 'EXT-E1',
+      allocations: [{ invoice_id: sale.document_id, amount: 200 }],
+    });
+    assert.match(tooMuch.problems.join(' '), /exceeds the unpaid 181.5 EUR/);
+    const receipt = await rw.call('saga_record_payment', {
+      direction: 'customer_receipt', method: 'bank', treasury_account: '5124.1', date: '2026-03-25', document_number: 'EXT-E1',
+      allocations: [{ invoice_id: sale.document_id, amount: 100 }], dry_run: false,
+    });
+    assert.equal(receipt.mode, 'committed', JSON.stringify(receipt));
+    assert.deepEqual(
+      [receipt.entry.debit_account, receipt.entry.credit_account, receipt.entry.amount, receipt.entry.currency, receipt.entry.amount_currency],
+      ['5124.1', '4111.00001', 510, 'EUR', 100],
+    );
+    assert.equal(receipt.invoices[0].unpaid_after, 81.5);
+    const paid = await ro.call('saga_document', { kind: 'sales', id: sale.document_id });
+    assert.deepEqual(paid.payments.map((p: any) => [p.amount, p.source, p.doc_no]), [[100, 'Banca - valuta', 'EXT-E1']]);
+
+    // Supplier payment of a EUR invoice from the lei bank account closes it.
+    const pay = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5121.1', date: '2026-03-25', document_number: 'OP-E1',
+      allocations: [{ invoice_id: normal.document_id, amount: 242 }], dry_run: false,
+    });
+    assert.equal(pay.mode, 'committed', JSON.stringify(pay));
+    assert.deepEqual([pay.entry.amount, pay.invoices[0].unpaid_after], [1210, 0]);
+
+    // Mixing currencies or paying a lei invoice from the EUR account is refused.
+    const lei = (await ro.call('saga_open_invoices', { kind: 'suppliers', partner_code: '00003', as_of: '2026-03-31' })).invoices.find((i: any) => !i.currency);
+    const mixed = await rw.call('saga_record_payment', {
+      direction: 'supplier_payment', method: 'bank', treasury_account: '5124.1', date: '2026-03-25', document_number: 'OP-E2',
+      allocations: [{ invoice_id: rc.document_id, amount: 10 }, { invoice_id: lei.id, amount: 10 }],
+    });
+    assert.match(mixed.problems.join(' '), /same currency/);
+    assert.match(mixed.problems.join(' '), /foreign-currency account/);
+
+    const tb = await ro.call('saga_trial_balance', { date_from: '2026-03-01', date_to: '2026-03-31', level: 'analytic' });
+    assert.equal(tb.balanced, true);
+    const bal = await ro.call('saga_partner_balances', { kind: 'customers', partner_code: '00001', as_of: '2026-03-31' });
+    assert.equal(bal.partners[0].difference_vs_ledger, 0);
+  });
+
+  test('write: sales with reverse charge (TIP T, no VAT) in lei', async () => {
+    const r = await rw.call('saga_create_sales_invoice', {
+      partner_code: '00001', number: 'TI-RC-1', date: '2026-03-22', reverse_charge: true, dry_run: false,
+      lines: [{ account: '704', description: 'Servicii taxare inversa', quantity: 1, unit_price: 500, vat_rate: 0 }],
+    });
+    assert.equal(r.mode, 'committed', JSON.stringify(r));
+    assert.deepEqual(r.posting.ledger.map((x: any) => [x.debit_account, x.credit_account, x.amount]), [['4111.00001', '704', 500]]);
+    const d = await ro.call('saga_document', { kind: 'sales', id: r.document_id });
+    assert.deepEqual([d.header.tip, d.header.tip_o, d.header.neachitat], ['T', '007', 500]);
   });
 });

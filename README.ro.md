@@ -45,9 +45,9 @@ Instrumente de citire (mereu disponibile; fiecare rulează într-o tranzacție F
 | `saga_journal` | Registrul jurnal: înregistrările unei perioade, filtrate după cont, tip și text |
 | `saga_journal_sources` | Ce tipuri de înregistrări există (facturi, casă, bancă, închidere…) |
 | `saga_partners` | Căutare furnizori / clienți (CNP-urile sunt mascate) |
-| `saga_open_invoices` | Facturile neachitate la o dată, cu zilele de întârziere |
+| `saga_open_invoices` | Facturile neachitate la o dată, cu zilele de întârziere, inclusiv cele în valută (suma în valută și în lei) |
 | `saga_partner_balances` | Pe partener: facturi neachitate față de soldul contului analitic, cu diferența |
-| `saga_documents` / `saga_document` | Documente de intrare și de ieșire; un document cu liniile, înregistrările contabile și plățile |
+| `saga_documents` / `saga_document` | Documente de intrare și de ieșire, în lei sau (`currency: true`) în valută; un document cu liniile, înregistrările contabile și plățile |
 | `saga_stock` / `saga_stock_movements` | Stocul pe gestiune și articol la o dată (cu valoare estimată); mișcările unui articol |
 | `saga_cash_bank_balances` / `saga_cash_bank_register` | Soldurile conturilor 531x/512x; registrul unui cont de casă sau bancă |
 | `saga_vat_summary` | Rulajele 4423/4424/4426/4427/4428 și baza/TVA pe cote (nu este decontul D300) |
@@ -310,10 +310,19 @@ Se activează doar cu `SAGA_MCP_ENABLE_WRITES=1` (sau argumentul `--enable-write
 | `saga_create_account` | Creează un cont analitic sub un cont sintetic existent (de exemplu `5121.2` pentru un cont bancar nou) cu procedura **proprie SAGA** `INSSIN` |
 | `saga_create_article` | Adaugă un articol (produs sau serviciu) cu denumire, unitate de măsură, cotă TVA și tip; codul vine din `MAXCOD` al SAGA |
 | `saga_create_warehouse` | Adaugă o gestiune; codul din `MAXCOD` al SAGA, metoda de evaluare din setările firmei |
-| `saga_create_purchase_invoice` | Introduce o factură de intrare (antet + linii) și o validează cu procedura **proprie SAGA** `INTRARI_VALID`; suportă taxarea inversă și furnizorii cu TVA la încasare |
-| `saga_create_sales_invoice` | Introduce o factură de ieșire și o validează cu procedura **proprie SAGA** `IESIRI_VALID` |
-| `saga_record_payment` | Înregistrează o plată către furnizor sau o încasare de la client (casă 531x sau bancă 512x, în lei) pe facturile validate ale unui partener; la facturile de intrare cu TVA la încasare trece și cota de TVA plătită din 4428 în 4426, ca SAGA |
+| `saga_create_purchase_invoice` | Introduce o factură de intrare (antet + linii) și o validează cu procedura **proprie SAGA** (`INTRARI_VALID`, sau `INTRARI_V_VALID` pentru o factură în valută); suportă taxarea inversă și furnizorii cu TVA la încasare |
+| `saga_create_sales_invoice` | Introduce o factură de ieșire și o validează cu procedura **proprie SAGA** (`IESIRI_VALID`, sau `IESIRI_V_VALID` în valută); suportă taxarea inversă (linii cu TVA 0%) |
+| `saga_record_payment` | Înregistrează o plată către furnizor sau o încasare de la client (casă 531x sau bancă 512x, inclusiv conturile în valută 5124 / 5314) pe facturile validate ale unui partener; la facturile de intrare cu TVA la încasare trece și cota de TVA plătită din 4428 în 4426, ca SAGA; la facturile în valută suma se dă în valuta facturii |
 | `saga_backup` | Face un backup Firebird complet (`.fbk`) al bazei firmei |
+
+**Valută.** Dați `currency` (de ex. `EUR`) și `exchange_rate` (lei pentru o unitate, de ex. cursul BNR `4.9871`)
+și introduceți prețurile în valută. SAGA ține aceste facturi în tabele proprii (intrări în `INTRD`, ieșiri în
+`EXPORT`); instrumentul le completează cum o face programul SAGA (valoarea în lei pe linie =
+cantitate × `ROUND(preț × curs, 4)` la intrări, `ROUND(valoare × curs, 2)` la ieșiri; TVA la intrări =
+`ROUND(valoare în valută × cota TVA × curs, 2)`) și le validează cu procedura proprie SAGA. Plata unei astfel de
+facturi se dă în valută și se înregistrează în lei **la cursul facturii**, exact ca în SAGA; diferența de curs față
+de cursul din ziua plății o înregistrează închiderea de lună din SAGA (*Diferențe de curs*), nu acest instrument.
+Toate facturile dintr-o plată trebuie să aibă aceeași valută și același curs.
 
 Cum se face o salvare:
 
@@ -344,8 +353,8 @@ Ce nu fac aceste instrumente:
 - nu scriu direct rânduri în jurnal în afara rețetei de plată de mai sus (care reproduce exact rândurile pe care
   le creează SAGA la o plată prin casă sau bancă: o înregistrare, legăturile cu facturile, soldul neachitat
   micșorat și, la TVA la încasare, câte o înregistrare `4426 = 4428` pe factură);
-- **documente și plăți în valută** (SAGA le ține în tabele separate, cu curs, taxe vamale, comisioane și
-  diferențe de curs la plată; încă nu sunt suportate);
+- importuri în valută cu **taxe vamale, comision, accize sau transport** incluse în cost (introduceți-le în SAGA),
+  diferențe de curs (le face închiderea de lună din SAGA) și TVA la încasare pe o factură în valută;
 - **firme care aplică ele însele TVA la încasare** (refuzate) și facturi de ieșire cu TVA la încasare;
 - serii de numerotare, transmitere e-Factura;
 - costul mărfurilor vândute la facturile de ieșire: ca în SAGA, `607 = 371` se înregistrează la închiderea de
@@ -367,7 +376,13 @@ Utile dacă scrieți propriile interogări `saga_query`. Observate în baze SAGA
   anteriori (`DEB_PREC`/`CRED_PREC`). Conturile analitice se scriu cu punct: `401.00012`.
 - **Parteneri:** `FURNIZORI` / `CLIENTI`; contul analitic al partenerului este în `ANALITIC`.
 - **Documente:** `INTRARI`/`INTR_DET` (intrări), `IESIRI`/`IES_DET` (ieșiri); `NEACHITAT` este suma neachitată;
-  `VALIDAT` = validat. Plățile se leagă de facturi prin `NOTE_FACTURI`.
+  `VALIDAT` = validat. Plățile se leagă de facturi prin `NOTE_FACTURI`. `NR_NIR` este un număr curent dat de
+  `MAXCOD` din SAGA; `TIP_O` este `001` la facturile de intrare și `007` la cele de ieșire.
+- **Valută:** `INTRD`/`INTRD_DET` (intrări; neachitatul în valută în `NEACHITAT_VAL`) și `EXPORT`/`EXPORT_DET`
+  (ieșiri; `NEACHITAT` este în valută). Legăturile plăților sunt în `NOTE_FACTURI_VAL` (sume în valută); funcția
+  SAGA `REACTNEACHITATVAL` recalculează neachitatul. Rândurile din jurnal au `COD_VALUTA`, `CURS` și `SUMA_VAL`.
+  `CONTURI.COD_VALUTA` rămâne gol chiar și la 5124, așa că conturile de trezorerie în valută se recunosc după
+  număr (5124, 5314).
 - **Stocuri:** `MISCARI` (+ intrări, − ieșiri). Ieșirile nu au preț (`PRET = 0`); costul se stabilește la
   sfârșitul lunii, de aceea serverul evaluează stocul la prețul mediu ponderat de intrare și îl marchează ca
   *estimare*.
@@ -389,8 +404,8 @@ npm run test:unit    # nu necesită bază de date
 Testele de integrare rulează pe o bază de date **sintetică** cu structura SAGA (o firmă fictivă, parteneri
 inventați, coduri personale false), pe care testele o creează de la zero din
 [`fixtures/synthetic-schema.sql`](fixtures/synthetic-schema.sql). Schema este un subset scris de mână al
-tabelelor și coloanelor folosite de server; procedurile ei (`INTRARI_VALID`, `IESIRI_VALID`, `INSERTFC`,
-`INSSIN`, `MAXCOD`) sunt înlocuitori simplificați scriși pentru teste, nu procedurile SAGA. Aveți nevoie de un
+tabelelor și coloanelor folosite de server; procedurile ei (`INTRARI_VALID`, `IESIRI_VALID`, `INTRARI_V_VALID`,
+`IESIRI_V_VALID`, `REACTNEACHITATVAL`, `INSERTFC`, `INSSIN`, `MAXCOD`) sunt înlocuitori simplificați scriși pentru teste, nu procedurile SAGA. Aveți nevoie de un
 server Firebird 3 pe care să puteți crea baze de date:
 
 ```sh

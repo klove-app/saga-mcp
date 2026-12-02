@@ -111,6 +111,8 @@ export async function createSyntheticDb(t: FbTarget): Promise<void> {
     ['4428.TP', 'TVA neexigibila la plata', 'B', 0, 0],
     ['5121', 'Conturi la banci in lei', 'A', 0, 0],
     ['5121.1', 'Banca Exemplu', 'A', 8000, 0],
+    ['5124', 'Conturi la banci in valuta', 'A', 0, 0],
+    ['5124.1', 'Banca Exemplu EUR', 'A', 0, 0],
     ['5311', 'Casa in lei', 'A', 2000, 0],
     ['607', 'Cheltuieli privind marfurile', 'A', 0, 0],
     ['627', 'Cheltuieli cu serviciile bancare', 'A', 0, 0],
